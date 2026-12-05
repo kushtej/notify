@@ -343,10 +343,6 @@ object FrequencyFormatter {
                         "Notification will trigger once a year on the last day of the month $timesDesc."
                     single == Reminder.LAST_DAY_OF_MONTH ->
                         "Notification will trigger on the last day of $cycle (automatically adjusting for 28, 29, 30, or 31 days) $timesDesc."
-                    single == 31 && intervalMonths == 12 ->
-                        "Notification will trigger once a year on the 31st (or the last day in shorter months) $timesDesc."
-                    single == 31 ->
-                        "Notification will trigger on the 31st of $cycle (or the last day in shorter months) $timesDesc."
                     intervalMonths == 12 ->
                         "Notification will trigger once a year on the ${formatOrdinal(single)} $timesDesc."
                     else ->
