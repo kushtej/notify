@@ -1,5 +1,6 @@
 package com.example.notify.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -61,6 +62,16 @@ fun NotifyApp() {
             previousScreen = currentScreen
             currentScreen = Screen.Detail
         }
+    }
+
+    // System back: return to previous in-app screen instead of finishing the activity
+    BackHandler(enabled = currentScreen == Screen.Detail) {
+        AppState.viewingId = null
+        currentScreen = previousScreen
+    }
+    BackHandler(enabled = currentScreen == Screen.Edit) {
+        AppState.editingId = null
+        currentScreen = Screen.Active
     }
 
     ModalNavigationDrawer(

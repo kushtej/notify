@@ -168,6 +168,22 @@ fun SettingsScreen(onOpenDrawer: () -> Unit) {
                             currentSubPage = SettingsSubPage.BackupRestore
                         }
                     )
+                    HorizontalDivider()
+                    ListItem(
+                        headlineContent = { Text("Load sample reminders") },
+                        supportingContent = {
+                            Text("Adds demo one-time, daily, weekly, and monthly items")
+                        },
+                        modifier = Modifier.clickable {
+                            val count = com.example.notify.data.DemoData.seedSampleReminders(context)
+                            AppState.forceRefresh += 1
+                            Toast.makeText(
+                                context,
+                                "Added $count sample reminders",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    )
                 }
             }
 

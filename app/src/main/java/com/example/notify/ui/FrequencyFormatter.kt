@@ -1,6 +1,7 @@
 package com.example.notify.ui
 
 import com.example.notify.model.Reminder
+import com.example.notify.model.ScheduleRule
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -18,6 +19,10 @@ object FrequencyFormatter {
     )
     private val ALL_WEEKENDS = setOf(Calendar.SATURDAY, Calendar.SUNDAY)
     private val ALL_7_DAYS = ALL_WEEKDAYS + ALL_WEEKENDS
+    private val ORDERED_DAYS = listOf(
+        Calendar.MONDAY, Calendar.TUESDAY, Calendar.WEDNESDAY,
+        Calendar.THURSDAY, Calendar.FRIDAY, Calendar.SATURDAY, Calendar.SUNDAY
+    )
 
     fun formatWeekCycle(intervalWeeks: Int): String {
         return when (intervalWeeks) {
@@ -61,13 +66,31 @@ object FrequencyFormatter {
         }
     }
 
-    fun formatFrequency(reminder: Reminder): String {
-        return when (reminder.frequency) {
-            "One-Time" -> "One-Time"
+    fun formatFrequency(reminder: Reminder, is24Hour: Boolean = false): String {
+        val schedules = reminder.effectiveSchedules()
+        if (schedules.size <= 1) {
+            return schedules.firstOrNull()?.let { formatScheduleRule(it) } ?: reminder.frequency
+        }
+        return schedules.joinToString("  •  ") { rule ->
+            val pattern = formatScheduleRule(rule)
+            val times = formatRuleTimes(rule.times, is24Hour)
+            if (times.isNotEmpty()) "$pattern ($times)" else pattern
+        }
+    }
+
+    fun formatScheduleRule(rule: ScheduleRule): String {
+        return when (rule.frequency) {
+            "One-Time" -> {
+                if (rule.oneTimeDateMillis > 0L) {
+                    SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(Date(rule.oneTimeDateMillis))
+                } else {
+                    "One-Time"
+                }
+            }
 
             "Daily", "Specific Days", "Weekly", "Daily / Weekly", "Days of the Week" -> {
-                val daysSet = reminder.customDays.toSet()
-                val intervalWeeks = reminder.intervalWeeks
+                val daysSet = rule.customDays.toSet()
+                val intervalWeeks = rule.intervalWeeks
                 val weekCycle = formatWeekCycle(intervalWeeks)
 
                 when {
@@ -88,65 +111,112 @@ object FrequencyFormatter {
                         "Every other $dayName"
                     }
                     else -> {
-                        val orderedDays = listOf(
-                            Calendar.MONDAY, Calendar.TUESDAY, Calendar.WEDNESDAY,
-                            Calendar.THURSDAY, Calendar.FRIDAY, Calendar.SATURDAY, Calendar.SUNDAY
-                        ).filter { daysSet.contains(it) }.map { getShortDayName(it) }
-
-                        val daysString = orderedDays.joinToString(", ")
-                        "$weekCycle on $daysString"
+                        val orderedDays = ORDERED_DAYS
+                            .filter { daysSet.contains(it) }
+                            .map { getShortDayName(it) }
+                        "$weekCycle on ${orderedDays.joinToString(", ")}"
                     }
                 }
             }
 
             "Monthly" -> {
-                val pattern = if (reminder.monthlyType == "day_of_month") {
-                    if (reminder.monthlyDay == Reminder.LAST_DAY_OF_MONTH) "the last day"
-                    else "the ${formatOrdinal(reminder.monthlyDay)}"
+                val pattern = if (rule.monthlyType == "day_of_month") {
+                    formatMonthlyDaysPattern(rule.monthlyDays)
                 } else {
-                    val ordinal = when (reminder.monthlyWeekOrdinal) {
-                        1 -> "1st"; 2 -> "2nd"; 3 -> "3rd"; 4 -> "4th"
-                        Reminder.LAST_WEEK_ORDINAL -> "last"
-                        else -> "${reminder.monthlyWeekOrdinal}th"
-                    }
-                    val dayName = getFullDayName(reminder.monthlyDayOfWeek)
-                    "the $ordinal $dayName"
+                    formatMonthlyWeekdayPattern(rule.monthlyWeekOrdinals, rule.monthlyDaysOfWeek)
                 }
-
-                val monthCycle = formatMonthCycle(reminder.intervalMonths)
+                val monthCycle = formatMonthCycle(rule.intervalMonths)
                 "$monthCycle on $pattern"
             }
 
-            else -> reminder.frequency
+            else -> rule.frequency
         }
     }
 
-    fun formatAllTimes(primaryTimeMillis: Long, extraTimes: List<String>): String {
+    private fun formatMonthlyDaysPattern(days: List<Int>): String {
+        val sorted = days.ifEmpty { listOf(1) }.distinct().sorted()
+        val labels = sorted.map { d ->
+            if (d >= Reminder.LAST_DAY_OF_MONTH) "last day" else formatOrdinal(d)
+        }
+        return "the ${joinNaturalAnd(labels, useAmpersandForTwo = true)}"
+    }
+
+    private fun formatMonthlyWeekdayPattern(ordinals: List<Int>, daysOfWeek: List<Int>): String {
+        val sortedOrds = ordinals.ifEmpty { listOf(1) }.distinct().sorted()
+        val ordText = joinNaturalAnd(
+            sortedOrds.map { ord ->
+                when (ord) {
+                    1 -> "1st"; 2 -> "2nd"; 3 -> "3rd"; 4 -> "4th"
+                    Reminder.LAST_WEEK_ORDINAL -> "last"
+                    else -> "${ord}th"
+                }
+            },
+            useAmpersandForTwo = true
+        )
+
+        val daysSet = daysOfWeek.ifEmpty { listOf(Calendar.TUESDAY) }.toSet()
+        val orderedFull = ORDERED_DAYS.filter { daysSet.contains(it) }.map { getFullDayName(it) }
+        val daysText = when {
+            daysSet.containsAll(ALL_7_DAYS) -> "day (Mon–Sun)"
+            orderedFull.size == 1 -> orderedFull.first()
+            orderedFull.size == 2 -> "${orderedFull[0]} & ${orderedFull[1]}"
+            else -> ORDERED_DAYS.filter { daysSet.contains(it) }.joinToString(", ") { getShortDayName(it) }
+        }
+        return "the $ordText $daysText"
+    }
+
+    private fun joinNaturalAnd(items: List<String>, useAmpersandForTwo: Boolean = false): String = when (items.size) {
+        0 -> ""
+        1 -> items[0]
+        2 -> if (useAmpersandForTwo) "${items[0]} & ${items[1]}" else "${items[0]} and ${items[1]}"
+        else -> "${items.dropLast(1).joinToString(", ")}, and ${items.last()}"
+    }
+
+    fun formatRuleTimes(times: List<String>, is24Hour: Boolean = false): String {
+        return times.mapNotNull { t ->
+            val parts = t.split(":")
+            if (parts.size != 2) return@mapNotNull null
+            val h = parts[0].toIntOrNull() ?: return@mapNotNull null
+            val m = parts[1].toIntOrNull() ?: return@mapNotNull null
+            formatHourMinute(h, m, is24Hour)
+        }.joinToString(", ")
+    }
+
+    fun formatAllTimes(
+        primaryTimeMillis: Long,
+        extraTimes: List<String>,
+        is24Hour: Boolean = false
+    ): String {
         val list = mutableListOf<String>()
         val cal = Calendar.getInstance().apply { timeInMillis = primaryTimeMillis }
-        list.add(formatHourMinute(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE)))
+        list.add(formatHourMinute(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), is24Hour))
         extraTimes.forEach { extra ->
             val parts = extra.split(":")
             if (parts.size == 2) {
                 val h = parts[0].toIntOrNull() ?: 0
                 val m = parts[1].toIntOrNull() ?: 0
-                list.add(formatHourMinute(h, m))
+                list.add(formatHourMinute(h, m, is24Hour))
             }
         }
         return list.joinToString(", ")
     }
 
-    fun formatTimesDescription(primaryHour: Int, primaryMinute: Int, extraTimes: List<String>): String {
+    fun formatTimesDescription(
+        primaryHour: Int,
+        primaryMinute: Int,
+        extraTimes: List<String>,
+        is24Hour: Boolean = false
+    ): String {
         val times = mutableListOf<String>()
         if (primaryHour in 0..23 && primaryMinute in 0..59) {
-            times.add(formatHourMinute(primaryHour, primaryMinute))
+            times.add(formatHourMinute(primaryHour, primaryMinute, is24Hour))
         }
         extraTimes.forEach { extra ->
             val parts = extra.split(":")
             if (parts.size == 2) {
                 val h = parts[0].toIntOrNull() ?: 0
                 val m = parts[1].toIntOrNull() ?: 0
-                times.add(formatHourMinute(h, m))
+                times.add(formatHourMinute(h, m, is24Hour))
             }
         }
         return when (times.size) {
@@ -163,9 +233,10 @@ object FrequencyFormatter {
         primaryHour: Int,
         primaryMinute: Int,
         extraTimes: List<String>,
-        startDateMillis: Long? = null
+        startDateMillis: Long? = null,
+        is24Hour: Boolean = false
     ): String {
-        val timesDesc = formatTimesDescription(primaryHour, primaryMinute, extraTimes)
+        val timesDesc = formatTimesDescription(primaryHour, primaryMinute, extraTimes, is24Hour)
 
         if (timesDesc.isEmpty()) {
             return "Please add at least one notification time."
@@ -226,10 +297,34 @@ object FrequencyFormatter {
         primaryHour: Int,
         primaryMinute: Int,
         extraTimes: List<String>,
-        startDateMillis: Long? = null
-    ): String {
-        val timesDesc = formatTimesDescription(primaryHour, primaryMinute, extraTimes)
+        startDateMillis: Long? = null,
+        is24Hour: Boolean = false
+    ): String = getMonthlyScheduleExplanation(
+        monthlyType = monthlyType,
+        monthlyDays = setOf(monthlyDay),
+        weekOrdinals = setOf(weekOrdinal),
+        daysOfWeek = setOf(dayOfWeek),
+        intervalMonths = intervalMonths,
+        primaryHour = primaryHour,
+        primaryMinute = primaryMinute,
+        extraTimes = extraTimes,
+        startDateMillis = startDateMillis,
+        is24Hour = is24Hour
+    )
 
+    fun getMonthlyScheduleExplanation(
+        monthlyType: String,
+        monthlyDays: Set<Int>,
+        weekOrdinals: Set<Int>,
+        daysOfWeek: Set<Int>,
+        intervalMonths: Int,
+        primaryHour: Int,
+        primaryMinute: Int,
+        extraTimes: List<String>,
+        startDateMillis: Long? = null,
+        is24Hour: Boolean = false
+    ): String {
+        val timesDesc = formatTimesDescription(primaryHour, primaryMinute, extraTimes, is24Hour)
         if (timesDesc.isEmpty()) {
             return "Please add at least one notification time."
         }
@@ -237,38 +332,66 @@ object FrequencyFormatter {
         val cycle = formatMonthCycleSentence(intervalMonths)
 
         val baseMsg = if (monthlyType == "day_of_month") {
-            if (monthlyDay == Reminder.LAST_DAY_OF_MONTH) {
-                if (intervalMonths == 12) {
-                    "Notification will trigger once a year on the last day of the month $timesDesc."
-                } else {
-                    "Notification will trigger on the last day of $cycle (automatically adjusting for 28, 29, 30, or 31 days) $timesDesc."
-                }
-            } else if (monthlyDay == 31) {
-                if (intervalMonths == 12) {
-                    "Notification will trigger once a year on the 31st (or the last day in shorter months) $timesDesc."
-                } else {
-                    "Notification will trigger on the 31st of $cycle (or the last day in shorter months) $timesDesc."
+            if (monthlyDays.isEmpty()) {
+                return "Please select at least one date of the month."
+            }
+            val sorted = monthlyDays.sorted()
+            if (sorted.size == 1) {
+                val single = sorted.first()
+                when {
+                    single == Reminder.LAST_DAY_OF_MONTH && intervalMonths == 12 ->
+                        "Notification will trigger once a year on the last day of the month $timesDesc."
+                    single == Reminder.LAST_DAY_OF_MONTH ->
+                        "Notification will trigger on the last day of $cycle (automatically adjusting for 28, 29, 30, or 31 days) $timesDesc."
+                    single == 31 && intervalMonths == 12 ->
+                        "Notification will trigger once a year on the 31st (or the last day in shorter months) $timesDesc."
+                    single == 31 ->
+                        "Notification will trigger on the 31st of $cycle (or the last day in shorter months) $timesDesc."
+                    intervalMonths == 12 ->
+                        "Notification will trigger once a year on the ${formatOrdinal(single)} $timesDesc."
+                    else ->
+                        "Notification will trigger on the ${formatOrdinal(single)} of $cycle $timesDesc."
                 }
             } else {
+                val labels = sorted.map { d ->
+                    if (d >= Reminder.LAST_DAY_OF_MONTH) "last day" else formatOrdinal(d)
+                }
+                val joined = joinNaturalAnd(labels, useAmpersandForTwo = false)
                 if (intervalMonths == 12) {
-                    "Notification will trigger once a year on the ${formatOrdinal(monthlyDay)} $timesDesc."
+                    "Notification will trigger once a year on the $joined $timesDesc."
                 } else {
-                    "Notification will trigger on the ${formatOrdinal(monthlyDay)} of $cycle $timesDesc."
+                    "Notification will trigger on the $joined of $cycle $timesDesc."
                 }
             }
         } else {
-            val ord = when (weekOrdinal) {
-                1 -> "first"
-                2 -> "second"
-                3 -> "third"
-                4 -> "fourth"
-                else -> "last"
+            if (weekOrdinals.isEmpty()) {
+                return "Please select at least one occurrence (e.g., 1st, Last)."
             }
-            val dayName = getFullDayName(dayOfWeek)
-            if (intervalMonths == 12) {
-                "Notification will trigger once a year on the $ord $dayName $timesDesc."
+            if (daysOfWeek.isEmpty()) {
+                return "Please select at least one day for the notification to trigger."
+            }
+            val ordText = joinNaturalAnd(
+                weekOrdinals.sorted().map { ord ->
+                    when (ord) {
+                        1 -> "first"
+                        2 -> "second"
+                        3 -> "third"
+                        4 -> "fourth"
+                        else -> "last"
+                    }
+                },
+                useAmpersandForTwo = false
+            )
+            val orderedFull = ORDERED_DAYS.filter { daysOfWeek.contains(it) }.map { getFullDayName(it) }
+            val dayText = if (daysOfWeek.containsAll(ALL_7_DAYS)) {
+                "day (Monday to Sunday)"
             } else {
-                "Notification will trigger on the $ord $dayName of $cycle $timesDesc."
+                joinNaturalAnd(orderedFull, useAmpersandForTwo = false)
+            }
+            if (intervalMonths == 12) {
+                "Notification will trigger once a year on the $ordText $dayText $timesDesc."
+            } else {
+                "Notification will trigger on the $ordText $dayText of $cycle $timesDesc."
             }
         }
 
@@ -277,6 +400,45 @@ object FrequencyFormatter {
             baseMsg.removeSuffix(".") + ", $startPrefix."
         } else {
             baseMsg
+        }
+    }
+
+    fun getScheduleRuleExplanation(rule: ScheduleRule, is24Hour: Boolean = false): String {
+        val primaryParts = rule.times.firstOrNull()?.split(":")
+        val primaryH = primaryParts?.getOrNull(0)?.toIntOrNull() ?: -1
+        val primaryM = primaryParts?.getOrNull(1)?.toIntOrNull() ?: -1
+        val extraTimes = if (rule.times.size > 1) rule.times.drop(1) else emptyList()
+
+        return when (rule.frequency) {
+            "One-Time" -> getOneTimeExplanation(
+                dateMillis = if (rule.oneTimeDateMillis > 0L) rule.oneTimeDateMillis else System.currentTimeMillis(),
+                primaryHour = primaryH,
+                primaryMinute = primaryM,
+                extraTimes = extraTimes,
+                is24Hour = is24Hour
+            )
+            "Daily", "Specific Days", "Weekly", "Daily / Weekly", "Days of the Week" -> getDaysScheduleExplanation(
+                selectedDays = rule.customDays.toSet(),
+                intervalWeeks = rule.intervalWeeks,
+                primaryHour = primaryH,
+                primaryMinute = primaryM,
+                extraTimes = extraTimes,
+                startDateMillis = rule.startMillis.takeIf { it > 0L },
+                is24Hour = is24Hour
+            )
+            "Monthly" -> getMonthlyScheduleExplanation(
+                monthlyType = rule.monthlyType,
+                monthlyDays = rule.monthlyDays.toSet(),
+                weekOrdinals = rule.monthlyWeekOrdinals.toSet(),
+                daysOfWeek = rule.monthlyDaysOfWeek.toSet(),
+                intervalMonths = rule.intervalMonths,
+                primaryHour = primaryH,
+                primaryMinute = primaryM,
+                extraTimes = extraTimes,
+                startDateMillis = rule.startMillis.takeIf { it > 0L },
+                is24Hour = is24Hour
+            )
+            else -> ""
         }
     }
 
@@ -311,9 +473,10 @@ object FrequencyFormatter {
         dateMillis: Long,
         primaryHour: Int,
         primaryMinute: Int,
-        extraTimes: List<String>
+        extraTimes: List<String>,
+        is24Hour: Boolean = false
     ): String {
-        val timesDesc = formatTimesDescription(primaryHour, primaryMinute, extraTimes)
+        val timesDesc = formatTimesDescription(primaryHour, primaryMinute, extraTimes, is24Hour)
         if (timesDesc.isEmpty()) {
             return "Please add at least one notification time."
         }
@@ -321,11 +484,8 @@ object FrequencyFormatter {
         return "Notification will trigger once on $dateStr $timesDesc."
     }
 
-    private fun formatHourMinute(hour: Int, minute: Int): String {
-        val amPm = if (hour < 12) "AM" else "PM"
-        val displayH = if (hour == 0) 12 else if (hour > 12) hour - 12 else hour
-        return String.format("%d:%02d %s", displayH, minute, amPm)
-    }
+    private fun formatHourMinute(hour: Int, minute: Int, is24Hour: Boolean = false): String =
+        DateTimeFormats.formatTime(hour, minute, is24Hour)
 
     fun formatOrdinal(n: Int): String {
         if (n in 11..13) return "${n}th"

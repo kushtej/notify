@@ -1,5 +1,7 @@
 package com.example.notify.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,15 +43,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.notify.data.ReminderStorage
 import com.example.notify.model.Reminder
+import com.example.notify.scheduler.AlarmScheduler
 import com.example.notify.ui.AppState
 import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -106,7 +110,20 @@ fun DetailScreen(
         if (reminder == null) {
             ReminderNotFound(Modifier.padding(padding))
         } else {
-            ReminderDetailContent(reminder, Modifier.padding(padding))
+            ReminderDetailContent(
+                reminder = reminder,
+                modifier = Modifier.padding(padding),
+                onActiveChange = { active ->
+                    val updated = reminder.copy(isActive = active)
+                    ReminderStorage.saveReminder(context, updated)
+                    if (active) {
+                        AlarmScheduler.schedule(context, updated)
+                    } else {
+                        AlarmScheduler.cancel(context, updated.id)
+                    }
+                    AppState.forceRefresh += 1
+                }
+            )
         }
     }
 
@@ -152,8 +169,16 @@ private fun ReminderNotFound(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun ReminderDetailContent(reminder: Reminder, modifier: Modifier = Modifier) {
-    val dateFormatter = remember { SimpleDateFormat("EEEE, MMMM dd, yyyy", Locale.getDefault()) }
+private fun ReminderDetailContent(
+    reminder: Reminder,
+    modifier: Modifier = Modifier,
+    onActiveChange: (Boolean) -> Unit = {}
+) {
+    val context = LocalContext.current
+    val is24Hour = remember(context) { com.example.notify.ui.DateTimeFormats.is24Hour(context) }
+    val startedFormatter = remember {
+        SimpleDateFormat("EEE, MMM dd, yyyy", Locale.getDefault())
+    }
 
     Column(
         modifier = modifier
@@ -162,8 +187,9 @@ private fun ReminderDetailContent(reminder: Reminder, modifier: Modifier = Modif
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Status chip
-        StatusChip(reminder)
+        if (reminder.isCompleted || reminder.isSnoozed) {
+            StatusChip(reminder)
+        }
 
         // Title
         Text(
@@ -182,6 +208,13 @@ private fun ReminderDetailContent(reminder: Reminder, modifier: Modifier = Modif
             )
         }
 
+        if (!reminder.isCompleted && !reminder.isSnoozed) {
+            NotificationToggle(
+                isActive = reminder.isActive,
+                onActiveChange = onActiveChange
+            )
+        }
+
         Spacer(modifier = Modifier.height(4.dp))
 
         // Info card
@@ -194,25 +227,167 @@ private fun ReminderDetailContent(reminder: Reminder, modifier: Modifier = Modif
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
-                DetailInfoRow(
-                    icon = Icons.Default.DateRange,
-                    label = "Date",
-                    value = dateFormatter.format(Date(reminder.timeInMillis))
-                )
+                val schedules = reminder.effectiveSchedules()
 
                 DetailInfoRow(
                     icon = Icons.Default.Notifications,
-                    label = if (reminder.extraTimes.isNotEmpty()) "Times" else "Time",
-                    value = com.example.notify.ui.FrequencyFormatter.formatAllTimes(reminder.timeInMillis, reminder.extraTimes)
+                    label = "Next Trigger",
+                    value = com.example.notify.ui.DateTimeFormats.formatDetailDateTime(
+                        context,
+                        reminder.timeInMillis
+                    )
                 )
 
-                DetailInfoRow(
-                    icon = Icons.Default.Refresh,
-                    label = "Repeat",
-                    value = com.example.notify.ui.FrequencyFormatter.formatFrequency(reminder)
-                )
+                if (schedules.size <= 1) {
+                    val singleRule = schedules.firstOrNull()
+                    if (singleRule != null && singleRule.times.size > 1) {
+                        DetailInfoRow(
+                            icon = Icons.Default.Notifications,
+                            label = "Times",
+                            value = com.example.notify.ui.FrequencyFormatter.formatRuleTimes(
+                                singleRule.times,
+                                is24Hour
+                            )
+                        )
+                    } else if (reminder.extraTimes.isNotEmpty()) {
+                        DetailInfoRow(
+                            icon = Icons.Default.Notifications,
+                            label = "Times",
+                            value = com.example.notify.ui.FrequencyFormatter.formatAllTimes(
+                                reminder.timeInMillis,
+                                reminder.extraTimes,
+                                is24Hour
+                            )
+                        )
+                    }
+
+                    DetailInfoRow(
+                        icon = Icons.Default.Refresh,
+                        label = "Repeat",
+                        value = com.example.notify.ui.FrequencyFormatter.formatFrequency(reminder, is24Hour)
+                    )
+
+                    if (reminder.isRecurring() && (singleRule?.startMillis ?: reminder.startMillis) > 0L) {
+                        val startedAt = singleRule?.startMillis?.takeIf { it > 0L } ?: reminder.startMillis
+                        DetailInfoRow(
+                            icon = Icons.Default.DateRange,
+                            label = "Started",
+                            value = startedFormatter.format(Date(startedAt))
+                        )
+                    }
+                } else {
+                    val breakdown = schedules.mapIndexed { idx, rule ->
+                        val pattern = com.example.notify.ui.FrequencyFormatter.formatScheduleRule(rule)
+                        val times = com.example.notify.ui.FrequencyFormatter.formatRuleTimes(rule.times, is24Hour)
+                        val base = "${idx + 1}. $pattern"
+                        if (times.isNotEmpty()) "$base · $times" else base
+                    }.joinToString("\n")
+
+                    DetailInfoRow(
+                        icon = Icons.Default.Refresh,
+                        label = "Schedules (${schedules.size})",
+                        value = breakdown
+                    )
+                }
+
+                if (reminder.createdAt > 0L) {
+                    DetailInfoRow(
+                        icon = Icons.Default.Info,
+                        label = "Created",
+                        value = com.example.notify.ui.DateTimeFormats.formatCreatedDateTime(
+                            context,
+                            reminder.createdAt
+                        )
+                    )
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun NotificationToggle(
+    isActive: Boolean,
+    onActiveChange: (Boolean) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Default.Notifications,
+                contentDescription = null,
+                tint = if (isActive) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = if (isActive) "Notifications on" else "Notifications paused",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.Medium
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            ToggleOption(
+                label = "On",
+                selected = isActive,
+                modifier = Modifier.weight(1f),
+                onClick = { if (!isActive) onActiveChange(true) }
+            )
+            ToggleOption(
+                label = "Paused",
+                selected = !isActive,
+                modifier = Modifier.weight(1f),
+                onClick = { if (isActive) onActiveChange(false) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ToggleOption(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val background = if (selected) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0f)
+    }
+    val contentColor = if (selected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(background)
+            .clickable(onClick = onClick)
+            .padding(vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = contentColor,
+            textAlign = TextAlign.Center
+        )
     }
 }
 
@@ -226,7 +401,7 @@ private fun StatusChip(reminder: Reminder) {
 
     Surface(
         color = statusColor.copy(alpha = 0.12f),
-        shape = RoundedCornerShape(16.dp)
+        shape = RoundedCornerShape(8.dp)
     ) {
         Text(
             text = statusText,
