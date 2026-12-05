@@ -124,16 +124,20 @@ fun ReminderListScreen(
         list.filter { triggersWithinOneHour(it, nowMillis) }.sortedBy { it.timeInMillis }
     }
     val allRecurringItems = remember(list) {
-        list.filter { it.frequency != "One-Time" }.sortedBy { it.timeInMillis }
+        list.filter { it.isRecurring() }.sortedBy { it.timeInMillis }
     }
     val weeklyItems = remember(list) {
-        list.filter {
-            it.frequency in listOf("Weekly", "Specific Days", "Daily / Weekly", "Days of the Week") ||
-                (it.frequency == "Daily" && it.customDays.isNotEmpty())
+        list.filter { r ->
+            r.effectiveSchedules().any {
+                it.frequency in listOf("Weekly", "Specific Days", "Daily / Weekly", "Days of the Week") ||
+                    (it.frequency == "Daily" && it.customDays.isNotEmpty())
+            }
         }.sortedBy { it.timeInMillis }
     }
     val monthlyItems = remember(list) {
-        list.filter { it.frequency == "Monthly" }.sortedBy { it.timeInMillis }
+        list.filter { r ->
+            r.effectiveSchedules().any { it.frequency == "Monthly" }
+        }.sortedBy { it.timeInMillis }
     }
 
     Scaffold(
@@ -630,11 +634,14 @@ private fun ReminderCard(
                     )
                 }
                 Spacer(modifier = Modifier.height(4.dp))
+                val is24Hour = remember(context) { DateTimeFormats.is24Hour(context) }
+                val schedules = reminder.effectiveSchedules()
+                val totalTimes = schedules.sumOf { it.times.size }
                 val formatted = DateTimeFormats.formatListDateTime(context, reminder.timeInMillis)
-                val timeSummary = if (reminder.extraTimes.isNotEmpty()) {
-                    "$formatted (+${reminder.extraTimes.size} more)"
-                } else {
-                    formatted
+                val timeSummary = when {
+                    totalTimes > 1 -> "$formatted (+${totalTimes - 1} more)"
+                    reminder.extraTimes.isNotEmpty() -> "$formatted (+${reminder.extraTimes.size} more)"
+                    else -> formatted
                 }
                 Text(
                     text = if (reminder.isActive) timeSummary else "Paused · $timeSummary",
@@ -646,12 +653,14 @@ private fun ReminderCard(
                     },
                     fontWeight = FontWeight.Medium
                 )
-                if (reminder.frequency != "One-Time") {
+                if (reminder.isRecurring() || schedules.size > 1) {
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "\u21BB ${FrequencyFormatter.formatFrequency(reminder)}",
+                        text = "\u21BB ${FrequencyFormatter.formatFrequency(reminder, is24Hour)}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary
+                        color = MaterialTheme.colorScheme.secondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -696,54 +705,60 @@ private fun ClearAllConfirmDialog(
 
 // ── Time categorization helpers ──────────────────────────────────────
 
-internal fun triggersOnDate(reminder: Reminder, cal: Calendar): Boolean {
+internal fun triggersOnDate(reminder: Reminder, cal: Calendar): Boolean =
+    reminder.effectiveSchedules().any { rule -> ruleTriggersOnDate(rule, cal) }
+
+internal fun ruleTriggersOnDate(rule: com.example.notify.model.ScheduleRule, cal: Calendar): Boolean {
     val dayOfWeek = cal.get(Calendar.DAY_OF_WEEK)
     val dayOfMonth = cal.get(Calendar.DAY_OF_MONTH)
 
-    return when (reminder.frequency) {
+    return when (rule.frequency) {
         "One-Time" -> {
-            val rCal = Calendar.getInstance().apply { timeInMillis = reminder.timeInMillis }
+            val rCal = Calendar.getInstance().apply { timeInMillis = rule.oneTimeDateMillis }
             rCal.get(Calendar.YEAR) == cal.get(Calendar.YEAR) &&
                 rCal.get(Calendar.DAY_OF_YEAR) == cal.get(Calendar.DAY_OF_YEAR)
         }
         "Daily" -> true
         "Specific Days", "Weekly", "Daily / Weekly", "Days of the Week" -> {
-            if (reminder.customDays.isEmpty()) true
-            else if (!reminder.customDays.contains(dayOfWeek)) false
+            if (rule.customDays.isEmpty()) true
+            else if (!rule.customDays.contains(dayOfWeek)) false
             else {
-                if (reminder.intervalWeeks > 1 && reminder.startMillis > 0L) {
-                    val startW = com.example.notify.scheduler.AlarmScheduler.getStartOfWeek(reminder.startMillis)
+                if (rule.intervalWeeks > 1 && rule.startMillis > 0L) {
+                    val startW = com.example.notify.scheduler.AlarmScheduler.getStartOfWeek(rule.startMillis)
                     val calW = com.example.notify.scheduler.AlarmScheduler.getStartOfWeek(cal.timeInMillis)
                     val diffWeeks = ((calW.timeInMillis - startW.timeInMillis) / (7L * 24 * 3600 * 1000)).toInt()
-                    diffWeeks >= 0 && (diffWeeks % reminder.intervalWeeks == 0)
+                    diffWeeks >= 0 && (diffWeeks % rule.intervalWeeks == 0)
                 } else {
                     true
                 }
             }
         }
         "Monthly" -> {
-            val inMonthCycle = if (reminder.intervalMonths > 1 && reminder.startMillis > 0L) {
-                val startCal = Calendar.getInstance().apply { timeInMillis = reminder.startMillis }
+            val inMonthCycle = if (rule.intervalMonths > 1 && rule.startMillis > 0L) {
+                val startCal = Calendar.getInstance().apply { timeInMillis = rule.startMillis }
                 val diffMonths = (cal.get(Calendar.YEAR) - startCal.get(Calendar.YEAR)) * 12 + (cal.get(Calendar.MONTH) - startCal.get(Calendar.MONTH))
-                diffMonths >= 0 && (diffMonths % reminder.intervalMonths == 0)
+                diffMonths >= 0 && (diffMonths % rule.intervalMonths == 0)
             } else {
                 true
             }
             if (!inMonthCycle) false
-            else if (reminder.monthlyType == "day_of_month") {
+            else if (rule.monthlyType == "day_of_month") {
                 val lastDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
-                if (reminder.monthlyDay == Reminder.LAST_DAY_OF_MONTH) {
-                    dayOfMonth == lastDay
-                } else {
-                    dayOfMonth == reminder.monthlyDay
+                val targetDays = rule.monthlyDays.ifEmpty { listOf(1) }
+                targetDays.any { d ->
+                    if (d >= Reminder.LAST_DAY_OF_MONTH) dayOfMonth == lastDay
+                    else dayOfMonth == d.coerceAtMost(lastDay)
                 }
             } else {
-                if (dayOfWeek != reminder.monthlyDayOfWeek) false
+                val targetDays = rule.monthlyDaysOfWeek.ifEmpty { listOf(Calendar.TUESDAY) }
+                if (!targetDays.contains(dayOfWeek)) false
                 else {
+                    val targetOrdinals = rule.monthlyWeekOrdinals.ifEmpty { listOf(1) }
                     val currentOrdinal = (dayOfMonth - 1) / 7 + 1
                     val isLast = (dayOfMonth + 7) > cal.getActualMaximum(Calendar.DAY_OF_MONTH)
-                    if (reminder.monthlyWeekOrdinal == Reminder.LAST_WEEK_ORDINAL) isLast
-                    else currentOrdinal == reminder.monthlyWeekOrdinal
+                    targetOrdinals.any { ord ->
+                        if (ord == Reminder.LAST_WEEK_ORDINAL) isLast else currentOrdinal == ord
+                    }
                 }
             }
         }
@@ -753,40 +768,64 @@ internal fun triggersOnDate(reminder: Reminder, cal: Calendar): Boolean {
 
 internal fun triggersWithinOneHour(reminder: Reminder, nowMillis: Long = System.currentTimeMillis()): Boolean {
     val windowEnd = nowMillis + 3600_000L
-
-    if (reminder.frequency == "One-Time") {
+    if (reminder.schedules.isEmpty() && reminder.frequency == "One-Time" && reminder.extraTimes.isEmpty()) {
         return reminder.timeInMillis in (nowMillis + 1)..windowEnd
     }
-
-    val allTimes = mutableListOf<Pair<Int, Int>>()
-    val primaryCal = Calendar.getInstance().apply { timeInMillis = reminder.timeInMillis }
-    allTimes.add(primaryCal.get(Calendar.HOUR_OF_DAY) to primaryCal.get(Calendar.MINUTE))
-
-    reminder.extraTimes.forEach { extra ->
-        val parts = extra.split(":")
-        if (parts.size == 2) {
-            val h = parts[0].toIntOrNull()
-            val m = parts[1].toIntOrNull()
-            if (h != null && m != null) {
-                allTimes.add(h to m)
-            }
-        }
-    }
-
     val todayCal = Calendar.getInstance().apply { timeInMillis = nowMillis }
     val tomorrowCal = (todayCal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, 1) }
 
-    for (dayCal in listOf(todayCal, tomorrowCal)) {
-        if (triggersOnDate(reminder, dayCal)) {
-            for ((h, m) in allTimes) {
-                val triggerCal = (dayCal.clone() as Calendar).apply {
-                    set(Calendar.HOUR_OF_DAY, h)
-                    set(Calendar.MINUTE, m)
-                    set(Calendar.SECOND, 0)
-                    set(Calendar.MILLISECOND, 0)
+    for (rule in reminder.effectiveSchedules()) {
+        if (rule.frequency == "One-Time") {
+            if (rule.times.isEmpty()) {
+                if (reminder.timeInMillis in (nowMillis + 1)..windowEnd) return true
+            } else {
+                val baseMillis = if (rule.oneTimeDateMillis > 0L) rule.oneTimeDateMillis else reminder.timeInMillis
+                for (timeStr in rule.times) {
+                    val parts = timeStr.split(":")
+                    if (parts.size != 2) continue
+                    val h = parts[0].toIntOrNull() ?: continue
+                    val m = parts[1].toIntOrNull() ?: continue
+                    val triggerCal = Calendar.getInstance().apply {
+                        timeInMillis = baseMillis
+                        set(Calendar.HOUR_OF_DAY, h)
+                        set(Calendar.MINUTE, m)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }
+                    if (triggerCal.timeInMillis in (nowMillis + 1)..windowEnd) return true
                 }
-                if (triggerCal.timeInMillis in (nowMillis + 1)..windowEnd) {
-                    return true
+            }
+            continue
+        }
+
+        val ruleTimes = rule.times.mapNotNull { t ->
+            val parts = t.split(":")
+            if (parts.size != 2) null
+            else {
+                val h = parts[0].toIntOrNull()
+                val m = parts[1].toIntOrNull()
+                if (h != null && m != null) h to m else null
+            }
+        }
+        val allTimes = if (ruleTimes.isNotEmpty()) {
+            ruleTimes
+        } else {
+            val primaryCal = Calendar.getInstance().apply { timeInMillis = reminder.timeInMillis }
+            listOf(primaryCal.get(Calendar.HOUR_OF_DAY) to primaryCal.get(Calendar.MINUTE))
+        }
+
+        for (dayCal in listOf(todayCal, tomorrowCal)) {
+            if (ruleTriggersOnDate(rule, dayCal)) {
+                for ((h, m) in allTimes) {
+                    val triggerCal = (dayCal.clone() as Calendar).apply {
+                        set(Calendar.HOUR_OF_DAY, h)
+                        set(Calendar.MINUTE, m)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }
+                    if (triggerCal.timeInMillis in (nowMillis + 1)..windowEnd) {
+                        return true
+                    }
                 }
             }
         }

@@ -1,6 +1,8 @@
 package com.example.notify
 
+import com.example.notify.data.ReminderStorage
 import com.example.notify.model.Reminder
+import com.example.notify.model.ScheduleRule
 import com.example.notify.scheduler.AlarmScheduler
 import com.example.notify.ui.FrequencyFormatter
 import org.junit.Assert.assertEquals
@@ -673,5 +675,368 @@ class FrequencyTest {
                 assertFalse(isSelectableDay20(testUtc.timeInMillis))
             }
         }
+    }
+
+    @Test
+    fun testMonthlyFirstAndLastSunday() {
+        val rule = ScheduleRule(
+            frequency = "Monthly",
+            times = listOf("10:00"),
+            monthlyType = "day_of_week",
+            monthlyWeekOrdinals = listOf(1, Reminder.LAST_WEEK_ORDINAL),
+            monthlyDaysOfWeek = listOf(Calendar.SUNDAY),
+            intervalMonths = 1
+        )
+        val reminder = Reminder(
+            id = 200,
+            title = "1st & Last Sunday",
+            desc = "",
+            timeInMillis = 0L,
+            frequency = "Monthly",
+            schedules = listOf(rule)
+        )
+
+        val start = Calendar.getInstance().apply {
+            set(2026, Calendar.NOVEMBER, 1, 0, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val t1 = AlarmScheduler.collectUpcomingTriggers(reminder, start).first()
+        val c1 = Calendar.getInstance().apply { timeInMillis = t1 }
+        assertEquals(Calendar.NOVEMBER, c1.get(Calendar.MONTH))
+        assertEquals(1, c1.get(Calendar.DAY_OF_MONTH)) // Nov 1, 2026 = 1st Sunday
+
+        val t2 = AlarmScheduler.collectUpcomingTriggers(reminder, t1).first()
+        val c2 = Calendar.getInstance().apply { timeInMillis = t2 }
+        assertEquals(Calendar.NOVEMBER, c2.get(Calendar.MONTH))
+        assertEquals(29, c2.get(Calendar.DAY_OF_MONTH)) // Nov 29, 2026 = Last Sunday
+
+        val t3 = AlarmScheduler.collectUpcomingTriggers(reminder, t2).first()
+        val c3 = Calendar.getInstance().apply { timeInMillis = t3 }
+        assertEquals(Calendar.DECEMBER, c3.get(Calendar.MONTH))
+        assertEquals(6, c3.get(Calendar.DAY_OF_MONTH)) // Dec 6, 2026 = 1st Sunday
+
+        val t4 = AlarmScheduler.collectUpcomingTriggers(reminder, t3).first()
+        val c4 = Calendar.getInstance().apply { timeInMillis = t4 }
+        assertEquals(Calendar.DECEMBER, c4.get(Calendar.MONTH))
+        assertEquals(27, c4.get(Calendar.DAY_OF_MONTH)) // Dec 27, 2026 = Last Sunday
+    }
+
+    @Test
+    fun testMultiScheduleLastSaturday10PmAndLastSunday10Am() {
+        val satRule = ScheduleRule(
+            frequency = "Monthly",
+            times = listOf("22:00"),
+            monthlyType = "day_of_week",
+            monthlyWeekOrdinals = listOf(Reminder.LAST_WEEK_ORDINAL),
+            monthlyDaysOfWeek = listOf(Calendar.SATURDAY),
+            intervalMonths = 1
+        )
+        val sunRule = ScheduleRule(
+            frequency = "Monthly",
+            times = listOf("10:00"),
+            monthlyType = "day_of_week",
+            monthlyWeekOrdinals = listOf(Reminder.LAST_WEEK_ORDINAL),
+            monthlyDaysOfWeek = listOf(Calendar.SUNDAY),
+            intervalMonths = 1
+        )
+        val haircutReminder = Reminder(
+            id = 201,
+            title = "Haircut",
+            desc = "",
+            timeInMillis = 0L,
+            frequency = "Monthly",
+            schedules = listOf(satRule, sunRule)
+        )
+
+        // Start Oct 1, 2026: Oct 31 is Sat, so Last Sunday = Oct 25 10:00 AM comes before Last Saturday = Oct 31 10:00 PM
+        val octStart = Calendar.getInstance().apply {
+            set(2026, Calendar.OCTOBER, 1, 0, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val t1 = AlarmScheduler.collectUpcomingTriggers(haircutReminder, octStart).first()
+        val c1 = Calendar.getInstance().apply { timeInMillis = t1 }
+        assertEquals(Calendar.OCTOBER, c1.get(Calendar.MONTH))
+        assertEquals(25, c1.get(Calendar.DAY_OF_MONTH))
+        assertEquals(10, c1.get(Calendar.HOUR_OF_DAY))
+
+        val t2 = AlarmScheduler.collectUpcomingTriggers(haircutReminder, t1).first()
+        val c2 = Calendar.getInstance().apply { timeInMillis = t2 }
+        assertEquals(Calendar.OCTOBER, c2.get(Calendar.MONTH))
+        assertEquals(31, c2.get(Calendar.DAY_OF_MONTH))
+        assertEquals(22, c2.get(Calendar.HOUR_OF_DAY))
+
+        // Nov 2026: Last Sat = Nov 28 22:00 -> Last Sun = Nov 29 10:00
+        val t3 = AlarmScheduler.collectUpcomingTriggers(haircutReminder, t2).first()
+        val c3 = Calendar.getInstance().apply { timeInMillis = t3 }
+        assertEquals(Calendar.NOVEMBER, c3.get(Calendar.MONTH))
+        assertEquals(28, c3.get(Calendar.DAY_OF_MONTH))
+        assertEquals(22, c3.get(Calendar.HOUR_OF_DAY))
+
+        val t4 = AlarmScheduler.collectUpcomingTriggers(haircutReminder, t3).first()
+        val c4 = Calendar.getInstance().apply { timeInMillis = t4 }
+        assertEquals(Calendar.NOVEMBER, c4.get(Calendar.MONTH))
+        assertEquals(29, c4.get(Calendar.DAY_OF_MONTH))
+        assertEquals(10, c4.get(Calendar.HOUR_OF_DAY))
+    }
+
+    @Test
+    fun testMonthlyMultipleDatesAndJan31Rollover() {
+        val multiDateRule = ScheduleRule(
+            frequency = "Monthly",
+            times = listOf("09:00"),
+            monthlyType = "day_of_month",
+            monthlyDays = listOf(1, 15, Reminder.LAST_DAY_OF_MONTH),
+            intervalMonths = 1
+        )
+        val reminderDates = Reminder(
+            id = 202,
+            title = "1st, 15th & Last",
+            desc = "",
+            timeInMillis = 0L,
+            frequency = "Monthly",
+            schedules = listOf(multiDateRule)
+        )
+
+        val jan31Evening = Calendar.getInstance().apply {
+            set(2027, Calendar.JANUARY, 31, 20, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val f1 = AlarmScheduler.collectUpcomingTriggers(reminderDates, jan31Evening).first()
+        val fc1 = Calendar.getInstance().apply { timeInMillis = f1 }
+        assertEquals(Calendar.FEBRUARY, fc1.get(Calendar.MONTH))
+        assertEquals(1, fc1.get(Calendar.DAY_OF_MONTH))
+
+        val f2 = AlarmScheduler.collectUpcomingTriggers(reminderDates, f1).first()
+        val fc2 = Calendar.getInstance().apply { timeInMillis = f2 }
+        assertEquals(Calendar.FEBRUARY, fc2.get(Calendar.MONTH))
+        assertEquals(15, fc2.get(Calendar.DAY_OF_MONTH))
+
+        val f3 = AlarmScheduler.collectUpcomingTriggers(reminderDates, f2).first()
+        val fc3 = Calendar.getInstance().apply { timeInMillis = f3 }
+        assertEquals(Calendar.FEBRUARY, fc3.get(Calendar.MONTH))
+        assertEquals(28, fc3.get(Calendar.DAY_OF_MONTH))
+
+        // Also test Jan 31 rollover for Last Saturday & Sunday into Feb 2027
+        val weekendRule = ScheduleRule(
+            frequency = "Monthly",
+            times = listOf("10:00"),
+            monthlyType = "day_of_week",
+            monthlyWeekOrdinals = listOf(Reminder.LAST_WEEK_ORDINAL),
+            monthlyDaysOfWeek = listOf(Calendar.SATURDAY, Calendar.SUNDAY),
+            intervalMonths = 1
+        )
+        val febTrigger = AlarmScheduler.getNextMonthlyMillisForRule(10, 0, weekendRule, jan31Evening)
+        val febCal = Calendar.getInstance().apply { timeInMillis = febTrigger }
+        assertEquals(Calendar.FEBRUARY, febCal.get(Calendar.MONTH))
+        assertEquals(27, febCal.get(Calendar.DAY_OF_MONTH)) // Feb 27, 2027 = Last Sat
+    }
+
+    @Test
+    fun testMultiSelectFormattingAndWithinOneHour() {
+        val firstAndLastSun = Reminder(
+            id = 203,
+            title = "Sun",
+            desc = "",
+            timeInMillis = 0L,
+            frequency = "Monthly",
+            schedules = listOf(
+                ScheduleRule(
+                    frequency = "Monthly",
+                    times = listOf("10:00"),
+                    monthlyType = "day_of_week",
+                    monthlyWeekOrdinals = listOf(1, Reminder.LAST_WEEK_ORDINAL),
+                    monthlyDaysOfWeek = listOf(Calendar.SUNDAY)
+                )
+            )
+        )
+        assertEquals("Every month on the 1st & last Sunday", FrequencyFormatter.formatFrequency(firstAndLastSun))
+
+        val explanation = FrequencyFormatter.getMonthlyScheduleExplanation(
+            monthlyType = "day_of_week",
+            monthlyDays = emptySet(),
+            weekOrdinals = setOf(1, Reminder.LAST_WEEK_ORDINAL),
+            daysOfWeek = setOf(Calendar.SUNDAY),
+            intervalMonths = 1,
+            primaryHour = 10,
+            primaryMinute = 0,
+            extraTimes = emptyList()
+        )
+        assertEquals(
+            "Notification will trigger on the first and last Sunday of every month at 10:00 AM.",
+            explanation
+        )
+
+        // Haircut multi-rule: Last Sat 22:00 & Last Sun 10:00
+        val haircut = Reminder(
+            id = 204,
+            title = "Haircut",
+            desc = "",
+            timeInMillis = 0L,
+            frequency = "Monthly",
+            schedules = listOf(
+                ScheduleRule(
+                    frequency = "Monthly",
+                    times = listOf("22:00"),
+                    monthlyType = "day_of_week",
+                    monthlyWeekOrdinals = listOf(Reminder.LAST_WEEK_ORDINAL),
+                    monthlyDaysOfWeek = listOf(Calendar.SATURDAY)
+                ),
+                ScheduleRule(
+                    frequency = "Monthly",
+                    times = listOf("10:00"),
+                    monthlyType = "day_of_week",
+                    monthlyWeekOrdinals = listOf(Reminder.LAST_WEEK_ORDINAL),
+                    monthlyDaysOfWeek = listOf(Calendar.SUNDAY)
+                )
+            )
+        )
+        assertEquals(
+            "Every month on the last Saturday (10:00 PM)  •  Every month on the last Sunday (10:00 AM)",
+            FrequencyFormatter.formatFrequency(haircut)
+        )
+
+        // At Last Sunday Nov 29, 2026 09:30 AM -> within 1 hour of 10:00 AM Sunday rule!
+        val sun0930 = Calendar.getInstance().apply {
+            set(2026, Calendar.NOVEMBER, 29, 9, 30, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        assertTrue(com.example.notify.ui.screens.triggersWithinOneHour(haircut, sun0930))
+
+        // At Last Sunday Nov 29, 2026 21:30 PM -> NOT within 1 hour (22:00 is Saturday's rule, not Sunday's!)
+        val sun2130 = Calendar.getInstance().apply {
+            set(2026, Calendar.NOVEMBER, 29, 21, 30, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        assertFalse(com.example.notify.ui.screens.triggersWithinOneHour(haircut, sun2130))
+    }
+
+    @Test
+    fun testScheduleJsonRoundTripAndLegacyFallback() {
+        val original = Reminder(
+            id = 205,
+            title = "Haircut",
+            desc = "Trim",
+            timeInMillis = 1795883400000L,
+            frequency = "Monthly",
+            schedules = listOf(
+                ScheduleRule(
+                    frequency = "Monthly",
+                    times = listOf("22:00"),
+                    monthlyType = "day_of_week",
+                    monthlyWeekOrdinals = listOf(Reminder.LAST_WEEK_ORDINAL),
+                    monthlyDaysOfWeek = listOf(Calendar.SATURDAY),
+                    intervalMonths = 1
+                ),
+                ScheduleRule(
+                    frequency = "Monthly",
+                    times = listOf("10:00"),
+                    monthlyType = "day_of_week",
+                    monthlyWeekOrdinals = listOf(Reminder.LAST_WEEK_ORDINAL),
+                    monthlyDaysOfWeek = listOf(Calendar.SUNDAY),
+                    intervalMonths = 1
+                )
+            )
+        )
+
+        val json = ReminderStorage.reminderToJson(original)
+        val restored = ReminderStorage.reminderFromJson(json)
+        assertEquals(2, restored.schedules.size)
+        assertEquals(listOf("22:00"), restored.schedules[0].times)
+        assertEquals(listOf(Calendar.SATURDAY), restored.schedules[0].monthlyDaysOfWeek)
+        assertEquals(listOf("10:00"), restored.schedules[1].times)
+        assertEquals(listOf(Calendar.SUNDAY), restored.schedules[1].monthlyDaysOfWeek)
+
+        // Legacy reminder JSON without "schedules" array still synthesizes effectiveSchedules()
+        val legacyJson = org.json.JSONObject().apply {
+            put("id", 99)
+            put("title", "Legacy Retro")
+            put("timeInMillis", 1795883400000L)
+            put("frequency", "Monthly")
+            put("monthlyType", "day_of_week")
+            put("monthlyWeekOrdinal", Reminder.LAST_WEEK_ORDINAL)
+            put("monthlyDayOfWeek", Calendar.FRIDAY)
+            put("intervalMonths", 1)
+        }
+        val legacyRestored = ReminderStorage.reminderFromJson(legacyJson)
+        assertTrue(legacyRestored.schedules.isEmpty())
+        val effective = legacyRestored.effectiveSchedules()
+        assertEquals(1, effective.size)
+        assertEquals(listOf(Reminder.LAST_WEEK_ORDINAL), effective[0].monthlyWeekOrdinals)
+        assertEquals(listOf(Calendar.FRIDAY), effective[0].monthlyDaysOfWeek)
+    }
+
+    @Test
+    fun testScheduleCanonicalKeyDuplicateDetection() {
+        // Reordered times, ordinals, and weekdays with different startMillis (interval=1) must match
+        val m1 = ScheduleRule(
+            frequency = "Monthly",
+            times = listOf("10:00", "22:00"),
+            monthlyType = "day_of_week",
+            monthlyWeekOrdinals = listOf(1, Reminder.LAST_WEEK_ORDINAL),
+            monthlyDaysOfWeek = listOf(Calendar.SATURDAY, Calendar.SUNDAY),
+            intervalMonths = 1,
+            startMillis = 1790000000000L
+        )
+        val m2 = ScheduleRule(
+            frequency = "Monthly",
+            times = listOf("22:00", "10:00"),
+            monthlyType = "day_of_week",
+            monthlyWeekOrdinals = listOf(Reminder.LAST_WEEK_ORDINAL, 1),
+            monthlyDaysOfWeek = listOf(Calendar.SUNDAY, Calendar.SATURDAY),
+            intervalMonths = 1,
+            startMillis = 1795000000000L
+        )
+        assertEquals(m1.canonicalKey(), m2.canonicalKey())
+
+        // Different times -> NOT duplicate
+        val mDiffTime = m2.copy(times = listOf("10:00"))
+        assertFalse(m1.canonicalKey() == mDiffTime.canonicalKey())
+
+        // Different start month when intervalMonths > 1 -> NOT duplicate
+        val octStart = Calendar.getInstance().apply { set(2026, Calendar.OCTOBER, 5, 0, 0, 0) }.timeInMillis
+        val novStart = Calendar.getInstance().apply { set(2026, Calendar.NOVEMBER, 5, 0, 0, 0) }.timeInMillis
+        val biOct = m1.copy(intervalMonths = 2, startMillis = octStart)
+        val biNov = m1.copy(intervalMonths = 2, startMillis = novStart)
+        assertFalse(biOct.canonicalKey() == biNov.canonicalKey())
+
+        // Same start month with different days when intervalMonths > 1 -> IS duplicate
+        val octStart2 = Calendar.getInstance().apply { set(2026, Calendar.OCTOBER, 25, 0, 0, 0) }.timeInMillis
+        assertEquals(biOct.canonicalKey(), m1.copy(intervalMonths = 2, startMillis = octStart2).canonicalKey())
+
+        // Daily vs Weekly (all 7 days, intervalWeeks = 1) -> IS duplicate
+        val daily = ScheduleRule(
+            frequency = "Daily",
+            times = listOf("9:00"),
+            customDays = emptyList(),
+            intervalDays = 1
+        )
+        val weeklyAll = ScheduleRule(
+            frequency = "Weekly",
+            times = listOf("09:00"),
+            customDays = listOf(
+                Calendar.SUNDAY, Calendar.MONDAY, Calendar.TUESDAY, Calendar.WEDNESDAY,
+                Calendar.THURSDAY, Calendar.FRIDAY, Calendar.SATURDAY
+            ),
+            intervalWeeks = 1
+        )
+        assertEquals(daily.canonicalKey(), weeklyAll.canonicalKey())
+
+        // Reordered Monthly day_of_month dates -> IS duplicate
+        val dom1 = ScheduleRule(
+            frequency = "Monthly",
+            times = listOf("09:00"),
+            monthlyType = "day_of_month",
+            monthlyDays = listOf(1, 15)
+        )
+        val dom2 = ScheduleRule(
+            frequency = "Monthly",
+            times = listOf("09:00"),
+            monthlyType = "day_of_month",
+            monthlyDays = listOf(15, 1)
+        )
+        assertEquals(dom1.canonicalKey(), dom2.canonicalKey())
     }
 }

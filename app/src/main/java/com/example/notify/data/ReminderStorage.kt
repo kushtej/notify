@@ -3,6 +3,7 @@ package com.example.notify.data
 import android.content.Context
 import com.example.notify.model.FilterConfig
 import com.example.notify.model.Reminder
+import com.example.notify.model.ScheduleRule
 import com.example.notify.scheduler.AlarmScheduler
 import org.json.JSONArray
 import org.json.JSONObject
@@ -155,20 +156,24 @@ object ReminderStorage {
 
     // --- JSON serialization ---
 
-    private fun fromJson(obj: JSONObject): Reminder {
+    internal fun reminderFromJson(obj: JSONObject): Reminder {
         val daysArray = obj.optJSONArray("customDays") ?: JSONArray()
         val daysList = List(daysArray.length()) { daysArray.getInt(it) }
 
         val extraTimesArray = obj.optJSONArray("extraTimes") ?: JSONArray()
         val extraTimesList = List(extraTimesArray.length()) { extraTimesArray.getString(it) }
 
+        val schedulesArray = obj.optJSONArray("schedules")
+        val schedulesList = if (schedulesArray != null && schedulesArray.length() > 0) {
+            List(schedulesArray.length()) { scheduleFromJson(schedulesArray.getJSONObject(it)) }
+        } else {
+            emptyList()
+        }
+
         // Backward-compat: migrate old "Daily" → "Daily" with intervalDays=1,
         // old "Specific Days" → "Weekly" with intervalWeeks=1
         val rawFreq = obj.optString("frequency", "One-Time")
-        val frequency = when (rawFreq) {
-            "Specific Days", "Days of the Week", "Daily / Weekly" -> "Weekly"
-            else -> rawFreq
-        }
+        val frequency = normalizeFrequency(rawFreq)
 
         return Reminder(
             id = obj.getInt("id"),
@@ -189,11 +194,57 @@ object ReminderStorage {
             intervalMonths = obj.optInt("intervalMonths", 1),
             extraTimes = extraTimesList,
             startMillis = obj.optLong("startMillis", 0L),
-            createdAt = obj.optLong("createdAt", 0L)
+            createdAt = obj.optLong("createdAt", 0L),
+            schedules = schedulesList
         )
     }
 
-    private fun toJson(r: Reminder): JSONObject = JSONObject().apply {
+    private fun normalizeFrequency(rawFreq: String): String = when (rawFreq) {
+        "Specific Days", "Days of the Week", "Daily / Weekly" -> "Weekly"
+        else -> rawFreq
+    }
+
+    private fun scheduleFromJson(obj: JSONObject): ScheduleRule {
+        fun intList(key: String): List<Int> {
+            val arr = obj.optJSONArray(key) ?: return emptyList()
+            return List(arr.length()) { arr.getInt(it) }
+        }
+        fun stringList(key: String): List<String> {
+            val arr = obj.optJSONArray(key) ?: return emptyList()
+            return List(arr.length()) { arr.getString(it) }
+        }
+        return ScheduleRule(
+            frequency = normalizeFrequency(obj.optString("frequency", "One-Time")),
+            times = stringList("times"),
+            oneTimeDateMillis = obj.optLong("oneTimeDateMillis", 0L),
+            customDays = intList("customDays"),
+            intervalDays = obj.optInt("intervalDays", 1),
+            intervalWeeks = obj.optInt("intervalWeeks", 1),
+            monthlyType = obj.optString("monthlyType", "day_of_month"),
+            monthlyDays = intList("monthlyDays").ifEmpty { listOf(1) },
+            monthlyWeekOrdinals = intList("monthlyWeekOrdinals").ifEmpty { listOf(1) },
+            monthlyDaysOfWeek = intList("monthlyDaysOfWeek").ifEmpty { listOf(java.util.Calendar.TUESDAY) },
+            intervalMonths = obj.optInt("intervalMonths", 1),
+            startMillis = obj.optLong("startMillis", 0L)
+        )
+    }
+
+    private fun scheduleToJson(rule: ScheduleRule): JSONObject = JSONObject().apply {
+        put("frequency", rule.frequency)
+        put("times", JSONArray().apply { rule.times.forEach { put(it) } })
+        put("oneTimeDateMillis", rule.oneTimeDateMillis)
+        put("customDays", JSONArray().apply { rule.customDays.forEach { put(it) } })
+        put("intervalDays", rule.intervalDays)
+        put("intervalWeeks", rule.intervalWeeks)
+        put("monthlyType", rule.monthlyType)
+        put("monthlyDays", JSONArray().apply { rule.monthlyDays.forEach { put(it) } })
+        put("monthlyWeekOrdinals", JSONArray().apply { rule.monthlyWeekOrdinals.forEach { put(it) } })
+        put("monthlyDaysOfWeek", JSONArray().apply { rule.monthlyDaysOfWeek.forEach { put(it) } })
+        put("intervalMonths", rule.intervalMonths)
+        put("startMillis", rule.startMillis)
+    }
+
+    internal fun reminderToJson(r: Reminder): JSONObject = JSONObject().apply {
         put("id", r.id)
         put("title", r.title)
         put("desc", r.desc)
@@ -219,7 +270,16 @@ object ReminderStorage {
         val timesArr = JSONArray()
         r.extraTimes.forEach { timesArr.put(it) }
         put("extraTimes", timesArr)
+
+        if (r.schedules.isNotEmpty()) {
+            val schedulesArr = JSONArray()
+            r.schedules.forEach { schedulesArr.put(scheduleToJson(it)) }
+            put("schedules", schedulesArr)
+        }
     }
+
+    private fun fromJson(obj: JSONObject): Reminder = reminderFromJson(obj)
+    private fun toJson(r: Reminder): JSONObject = reminderToJson(r)
 
     private fun saveList(context: Context, list: List<Reminder>) {
         val array = JSONArray()
@@ -322,10 +382,13 @@ object ReminderStorage {
         val now = System.currentTimeMillis()
         val finalList = mutableListOf<Reminder>()
         for (r in mergedList) {
-            if (toSchedule.any { it.id == r.id } && !r.isCompleted && r.timeInMillis <= now && r.frequency != "One-Time") {
-                val nextMillis = AlarmScheduler.calculateNextOccurrence(r)
-                val updated = r.copy(timeInMillis = nextMillis, isSnoozed = false)
-                finalList.add(updated)
+            if (toSchedule.any { it.id == r.id } && !r.isCompleted && (r.timeInMillis <= now || r.isRecurring())) {
+                val upcoming = AlarmScheduler.collectUpcomingTriggers(r, now)
+                if (upcoming.isNotEmpty()) {
+                    finalList.add(r.copy(timeInMillis = upcoming.first(), isSnoozed = false))
+                } else {
+                    finalList.add(r)
+                }
             } else {
                 finalList.add(r)
             }
@@ -336,7 +399,7 @@ object ReminderStorage {
         // Reschedule active alarms
         for (r in finalList) {
             if (toSchedule.any { it.id == r.id } && !r.isCompleted && r.isActive) {
-                if (r.timeInMillis > now || r.frequency != "One-Time") {
+                if (r.timeInMillis > now || r.isRecurring()) {
                     AlarmScheduler.schedule(context, r)
                 }
             }

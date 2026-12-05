@@ -15,7 +15,6 @@ import com.example.notify.data.ReminderStorage
 import com.example.notify.model.Reminder
 import com.example.notify.scheduler.AlarmScheduler
 import com.example.notify.ui.AppState
-import java.util.Calendar
 
 /**
  * Receives alarm broadcasts and handles firing notifications and snoozing.
@@ -30,6 +29,7 @@ class AlarmReceiver : BroadcastReceiver() {
         const val ACTION_SNOOZE = "ACTION_SNOOZE"
         const val EXTRA_ID = "ID"
         const val EXTRA_TIME_INDEX = "TIME_INDEX"
+        const val EXTRA_TRIGGER_AT = "TRIGGER_AT"
         const val EXTRA_TITLE = "TITLE"
         const val EXTRA_DESC = "DESC"
         private const val CHANNEL_ID = "notify_channel"
@@ -80,7 +80,7 @@ class AlarmReceiver : BroadcastReceiver() {
 
     private fun handleFire(context: Context, intent: Intent) {
         val id = intent.getIntExtra(EXTRA_ID, 0)
-        val timeIndex = intent.getIntExtra(EXTRA_TIME_INDEX, 0)
+        val firedTriggerAt = intent.getLongExtra(EXTRA_TRIGGER_AT, 0L)
         val title = intent.getStringExtra(EXTRA_TITLE) ?: "Reminder"
         val desc = intent.getStringExtra(EXTRA_DESC) ?: ""
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -102,7 +102,7 @@ class AlarmReceiver : BroadcastReceiver() {
 
         ensureNotificationChannel(manager)
         showNotification(context, manager, reminder)
-        updateReminderState(context, reminder, timeIndex)
+        updateReminderState(context, reminder, firedTriggerAt)
         AppState.forceRefresh += 1
     }
 
@@ -168,9 +168,9 @@ class AlarmReceiver : BroadcastReceiver() {
     }
 
     /**
-     * After an alarm fires, handles state updates and rescheduling.
+     * After an alarm fires, handles state updates and rescheduling across all schedule rules.
      */
-    private fun updateReminderState(context: Context, reminder: Reminder, timeIndex: Int) {
+    private fun updateReminderState(context: Context, reminder: Reminder, firedTriggerAt: Long) {
         val keepHistory = ReminderStorage.getAutoClearHours(context) > 0
 
         if (reminder.isSnoozed) {
@@ -181,86 +181,35 @@ class AlarmReceiver : BroadcastReceiver() {
                     reminder.copy(id = ReminderStorage.generateNextId(context), isCompleted = true, isSnoozed = false)
                 )
             }
-        } else if (reminder.frequency == "One-Time") {
+            return
+        }
+
+        val advanceFrom = maxOf(System.currentTimeMillis(), firedTriggerAt)
+        val upcoming = AlarmScheduler.collectUpcomingTriggers(reminder, advanceFrom)
+
+        if (upcoming.isEmpty()) {
+            AlarmScheduler.cancel(context, reminder.id)
             if (keepHistory) {
                 ReminderStorage.saveReminder(context, reminder.copy(isCompleted = true))
             } else {
                 ReminderStorage.deleteReminder(context, reminder.id)
             }
         } else {
-            // Recurring reminder — log a completed copy for history
+            // Log a completed copy for history
             if (keepHistory) {
+                val historyTimestamp = if (firedTriggerAt > 0L) firedTriggerAt else System.currentTimeMillis()
                 ReminderStorage.saveReminder(
                     context,
-                    reminder.copy(id = ReminderStorage.generateNextId(context), isCompleted = true)
+                    reminder.copy(
+                        id = ReminderStorage.generateNextId(context),
+                        timeInMillis = historyTimestamp,
+                        isCompleted = true
+                    )
                 )
             }
-            // Reschedule only the specific sub-alarm that just fired
-            rescheduleSubAlarm(context, reminder, timeIndex)
-        }
-    }
-
-    /**
-     * Reschedules only the single sub-alarm identified by [timeIndex]
-     * to its next future occurrence, without touching any other sub-alarms
-     * belonging to the same reminder.
-     */
-    private fun rescheduleSubAlarm(context: Context, reminder: Reminder, timeIndex: Int) {
-        if (timeIndex == 0) {
-            // Primary alarm: advance timeInMillis to the next occurrence
-            val nextTime = AlarmScheduler.calculateNextOccurrence(reminder)
-            val updatedReminder = reminder.copy(timeInMillis = nextTime)
+            val updatedReminder = reminder.copy(timeInMillis = upcoming.first())
             ReminderStorage.saveReminder(context, updatedReminder)
-            AlarmScheduler.scheduleOneAlarm(context, updatedReminder, 0, nextTime)
-        } else {
-            // Extra-time alarm: calculate the next occurrence for this specific time
-            val extraIndex = timeIndex - 1
-            if (extraIndex < reminder.extraTimes.size) {
-                val timeParts = reminder.extraTimes[extraIndex].split(":")
-                if (timeParts.size == 2) {
-                    val h = timeParts[0].toIntOrNull() ?: return
-                    val m = timeParts[1].toIntOrNull() ?: return
-                    val nextMillis = calculateNextExtraTime(reminder, h, m)
-                    AlarmScheduler.scheduleOneAlarm(context, reminder, timeIndex, nextMillis)
-                }
-            }
-        }
-    }
-
-    /**
-     * Calculates the next future trigger time for a specific hour:minute
-     * on a recurring reminder, taking frequency rules into account.
-     */
-    private fun calculateNextExtraTime(reminder: Reminder, hour: Int, minute: Int): Long {
-        val startAnchor = if (reminder.startMillis > 0L) reminder.startMillis else reminder.timeInMillis
-        return when (reminder.frequency) {
-            "Daily", "Specific Days", "Weekly", "Daily / Weekly", "Days of the Week" -> {
-                if (reminder.customDays.isNotEmpty()) {
-                    AlarmScheduler.getNextWeeklyMillis(
-                        hour = hour,
-                        minute = minute,
-                        allowedDays = reminder.customDays.toSet(),
-                        intervalWeeks = reminder.intervalWeeks,
-                        startMillis = startAnchor,
-                        fromMillis = System.currentTimeMillis()
-                    )
-                } else if (reminder.intervalDays > 1) {
-                    AlarmScheduler.getNextDailyMillis(hour, minute, reminder.intervalDays)
-                } else {
-                    AlarmScheduler.getNextDailyMillis(hour, minute, 1)
-                }
-            }
-            "Monthly" -> AlarmScheduler.getNextMonthlyMillis(hour, minute, reminder, fromMillis = System.currentTimeMillis())
-            else -> {
-                val cal = Calendar.getInstance().apply {
-                    set(Calendar.HOUR_OF_DAY, hour)
-                    set(Calendar.MINUTE, minute)
-                    set(Calendar.SECOND, 0)
-                    set(Calendar.MILLISECOND, 0)
-                    add(Calendar.DAY_OF_YEAR, 1)
-                }
-                cal.timeInMillis
-            }
+            AlarmScheduler.schedule(context, updatedReminder)
         }
     }
 }

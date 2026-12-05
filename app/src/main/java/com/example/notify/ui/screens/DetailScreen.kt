@@ -227,6 +227,8 @@ private fun ReminderDetailContent(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
+                val schedules = reminder.effectiveSchedules()
+
                 DetailInfoRow(
                     icon = Icons.Default.Notifications,
                     label = "Next Trigger",
@@ -236,23 +238,57 @@ private fun ReminderDetailContent(
                     )
                 )
 
-                if (reminder.extraTimes.isNotEmpty()) {
-                    DetailInfoRow(
-                        icon = Icons.Default.Notifications,
-                        label = "Times",
-                        value = com.example.notify.ui.FrequencyFormatter.formatAllTimes(
-                            reminder.timeInMillis,
-                            reminder.extraTimes,
-                            is24Hour
+                if (schedules.size <= 1) {
+                    val singleRule = schedules.firstOrNull()
+                    if (singleRule != null && singleRule.times.size > 1) {
+                        DetailInfoRow(
+                            icon = Icons.Default.Notifications,
+                            label = "Times",
+                            value = com.example.notify.ui.FrequencyFormatter.formatRuleTimes(
+                                singleRule.times,
+                                is24Hour
+                            )
                         )
+                    } else if (reminder.extraTimes.isNotEmpty()) {
+                        DetailInfoRow(
+                            icon = Icons.Default.Notifications,
+                            label = "Times",
+                            value = com.example.notify.ui.FrequencyFormatter.formatAllTimes(
+                                reminder.timeInMillis,
+                                reminder.extraTimes,
+                                is24Hour
+                            )
+                        )
+                    }
+
+                    DetailInfoRow(
+                        icon = Icons.Default.Refresh,
+                        label = "Repeat",
+                        value = com.example.notify.ui.FrequencyFormatter.formatFrequency(reminder, is24Hour)
+                    )
+
+                    if (reminder.isRecurring() && (singleRule?.startMillis ?: reminder.startMillis) > 0L) {
+                        val startedAt = singleRule?.startMillis?.takeIf { it > 0L } ?: reminder.startMillis
+                        DetailInfoRow(
+                            icon = Icons.Default.DateRange,
+                            label = "Started",
+                            value = startedFormatter.format(Date(startedAt))
+                        )
+                    }
+                } else {
+                    val breakdown = schedules.mapIndexed { idx, rule ->
+                        val pattern = com.example.notify.ui.FrequencyFormatter.formatScheduleRule(rule)
+                        val times = com.example.notify.ui.FrequencyFormatter.formatRuleTimes(rule.times, is24Hour)
+                        val base = "${idx + 1}. $pattern"
+                        if (times.isNotEmpty()) "$base · $times" else base
+                    }.joinToString("\n")
+
+                    DetailInfoRow(
+                        icon = Icons.Default.Refresh,
+                        label = "Schedules (${schedules.size})",
+                        value = breakdown
                     )
                 }
-
-                DetailInfoRow(
-                    icon = Icons.Default.Refresh,
-                    label = "Repeat",
-                    value = com.example.notify.ui.FrequencyFormatter.formatFrequency(reminder)
-                )
 
                 if (reminder.createdAt > 0L) {
                     DetailInfoRow(
@@ -262,14 +298,6 @@ private fun ReminderDetailContent(
                             context,
                             reminder.createdAt
                         )
-                    )
-                }
-
-                if (reminder.frequency != "One-Time" && reminder.startMillis > 0L) {
-                    DetailInfoRow(
-                        icon = Icons.Default.DateRange,
-                        label = "Started",
-                        value = startedFormatter.format(Date(reminder.startMillis))
                     )
                 }
             }

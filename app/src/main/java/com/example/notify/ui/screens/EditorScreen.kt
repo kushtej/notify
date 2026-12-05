@@ -1,5 +1,6 @@
 package com.example.notify.ui.screens
 
+import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material3.AlertDialog
@@ -44,6 +46,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SelectableDates
@@ -57,7 +60,6 @@ import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -69,6 +71,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.notify.data.ReminderStorage
 import com.example.notify.model.Reminder
+import com.example.notify.model.ScheduleRule
 import com.example.notify.scheduler.AlarmScheduler
 import com.example.notify.ui.AppState
 import com.example.notify.ui.DateTimeFormats
@@ -79,7 +82,14 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+private val ALL_WEEKDAYS_SET = setOf(
+    Calendar.MONDAY, Calendar.TUESDAY, Calendar.WEDNESDAY,
+    Calendar.THURSDAY, Calendar.FRIDAY
+)
+private val ALL_WEEKENDS_SET = setOf(Calendar.SATURDAY, Calendar.SUNDAY)
+private val ALL_7_DAYS_SET = ALL_WEEKDAYS_SET + ALL_WEEKENDS_SET
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditorScreen(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -90,102 +100,34 @@ fun EditorScreen(onBack: () -> Unit) {
 
     var title by remember { mutableStateOf(existing?.title ?: "") }
     var desc by remember { mutableStateOf(existing?.desc ?: "") }
-    var frequency by remember {
-        mutableStateOf(
-            when (existing?.frequency) {
-                "Weekly", "Daily", "Specific Days", "Days of the Week", "Daily / Weekly" -> "Daily / Weekly"
-                null -> "One-Time"
-                else -> existing.frequency
-            }
-        )
-    }
 
-    // Days selection (SUNDAY = 1 .. SATURDAY = 7)
-    val all7Days = remember {
-        setOf(
-            Calendar.MONDAY, Calendar.TUESDAY, Calendar.WEDNESDAY,
-            Calendar.THURSDAY, Calendar.FRIDAY, Calendar.SATURDAY, Calendar.SUNDAY
-        )
-    }
-    var customDays by remember {
-        mutableStateOf(
-            when {
-                existing != null && existing.customDays.isNotEmpty() -> existing.customDays.toSet()
-                existing?.frequency == "Daily" -> all7Days
-                else -> setOf(Calendar.getInstance().get(Calendar.DAY_OF_WEEK))
-            }
-        )
-    }
-
-    // Weekly/Bi-weekly interval
-    var intervalWeeks by remember { mutableIntStateOf(existing?.intervalWeeks ?: 1) }
-
-    // Monthly settings
-    var monthlyType by remember { mutableStateOf(existing?.monthlyType ?: "day_of_month") }
-    var monthlyDay by remember { mutableIntStateOf(existing?.monthlyDay ?: 1) }
-    var monthlyWeekOrdinal by remember { mutableIntStateOf(existing?.monthlyWeekOrdinal ?: 1) }
-    var monthlyDayOfWeek by remember { mutableIntStateOf(existing?.monthlyDayOfWeek ?: Calendar.TUESDAY) }
-    var intervalMonths by remember { mutableIntStateOf(existing?.intervalMonths ?: 1) }
-
-    // Notification times: list of "HH:mm". For a new reminder, starts empty (no default current time).
-    var notificationTimes by remember {
+    var scheduleRules by remember {
         mutableStateOf(
             if (existing != null) {
-                val c = Calendar.getInstance().apply { timeInMillis = existing.timeInMillis }
-                val primary = String.format("%02d:%02d", c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE))
-                listOf(primary) + existing.extraTimes
+                existing.effectiveSchedules().map { rule ->
+                    normalizeRuleForEditor(rule, existing.timeInMillis)
+                }
             } else {
-                emptyList()
+                listOf(defaultScheduleRule())
             }
         )
     }
 
-    val cal = Calendar.getInstance().apply {
-        if (existing != null) timeInMillis = existing.timeInMillis
-    }
-    var selectedDateMillis by remember { mutableStateOf(cal.timeInMillis) }
-
-    val primaryHour = if (notificationTimes.isNotEmpty()) {
-        notificationTimes.first().split(":").getOrNull(0)?.toIntOrNull() ?: -1
-    } else -1
-
-    val primaryMinute = if (notificationTimes.isNotEmpty()) {
-        notificationTimes.first().split(":").getOrNull(1)?.toIntOrNull() ?: -1
-    } else -1
-
-    var startDateMillis by remember {
-        val initialStart = existing?.let { if (it.startMillis > 0L) it.startMillis else it.timeInMillis }
-            ?: cal.timeInMillis
-        val aligned = if (existing == null) {
-            when (frequency) {
-                "Daily", "Specific Days", "Weekly", "Daily / Weekly", "Days of the Week" -> {
-                    if (customDays.isNotEmpty()) {
-                        val c = Calendar.getInstance().apply { timeInMillis = initialStart }
-                        if (!customDays.contains(c.get(Calendar.DAY_OF_WEEK))) {
-                            getFirstValidDateForDays(initialStart, customDays, primaryHour, primaryMinute)
-                        } else initialStart
-                    } else initialStart
-                }
-                "Monthly" -> {
-                    getFirstValidMonthlyDate(initialStart, monthlyType, monthlyDay, monthlyWeekOrdinal, monthlyDayOfWeek, primaryHour, primaryMinute)
-                }
-                else -> initialStart
-            }
-        } else initialStart
-        mutableStateOf(aligned)
-    }
-    var isPickingStartDate by remember { mutableStateOf(false) }
-
-    val extraTimes = if (notificationTimes.size > 1) {
-        notificationTimes.drop(1)
-    } else emptyList()
-
-    var showDatePicker by remember { mutableStateOf(false) }
-    var showTimePicker by remember { mutableStateOf(false) }
-    var editingTimeIndex by remember { mutableIntStateOf(-1) } // -1 = adding new time, >=0 = index of time being edited
-    var expandedFreq by remember { mutableStateOf(false) }
+    // Active dialog targets:
+    // datePickerTarget = (scheduleIndex, isPickingStartDate)
+    var datePickerTarget by remember { mutableStateOf<Pair<Int, Boolean>?>(null) }
+    // timePickerTarget = (scheduleIndex, editingTimeIndex; -1 = adding new time)
+    var timePickerTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
 
     val dateFormatter = remember { SimpleDateFormat("EEEE, MMM dd, yyyy", Locale.getDefault()) }
+
+    fun updateRule(index: Int, transform: (ScheduleRule) -> ScheduleRule) {
+        scheduleRules = scheduleRules.toMutableList().apply {
+            if (index in indices) {
+                set(index, transform(get(index)))
+            }
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -203,18 +145,7 @@ fun EditorScreen(onBack: () -> Unit) {
                             existing = existing,
                             title = title,
                             desc = desc,
-                            frequency = frequency,
-                            customDays = customDays,
-                            selectedDateMillis = selectedDateMillis,
-                            startDateMillis = startDateMillis,
-                            notificationTimes = notificationTimes,
-                            intervalDays = 1,
-                            intervalWeeks = intervalWeeks,
-                            monthlyType = monthlyType,
-                            monthlyDay = monthlyDay,
-                            monthlyWeekOrdinal = monthlyWeekOrdinal,
-                            monthlyDayOfWeek = monthlyDayOfWeek,
-                            intervalMonths = intervalMonths,
+                            scheduleRules = scheduleRules,
                             onBack = onBack
                         )
                     }) {
@@ -232,7 +163,6 @@ fun EditorScreen(onBack: () -> Unit) {
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Subject & Description
             OutlinedTextField(
                 value = title,
                 onValueChange = { title = it },
@@ -248,374 +178,564 @@ fun EditorScreen(onBack: () -> Unit) {
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
-            // ── Section 1: Notification Times Card ──────────────────────
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(
-                            Icons.Default.Notifications,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            "Notification Times",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
+            val canonicalKeys = scheduleRules.map { it.canonicalKey() }
+            scheduleRules.forEachIndexed { index, rule ->
+                val duplicateOfIndex = if (rule.times.isNotEmpty()) {
+                    (0 until index).firstOrNull { prevIdx ->
+                        scheduleRules[prevIdx].times.isNotEmpty() && canonicalKeys[prevIdx] == canonicalKeys[index]
                     }
+                } else {
+                    null
+                }
 
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        // All notification time chips
-                        notificationTimes.forEachIndexed { index, timeStr ->
-                            InputChip(
-                                selected = true,
-                                onClick = {
-                                    editingTimeIndex = index
-                                    showTimePicker = true
-                                },
-                                label = {
-                                    Text(
-                                        formatTimeStr(timeStr, use24Hour),
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Notifications, contentDescription = null, modifier = Modifier.size(16.dp))
-                                },
-                                trailingIcon = {
-                                    Icon(
-                                        Icons.Default.Close,
-                                        contentDescription = "Remove",
-                                        modifier = Modifier
-                                            .size(16.dp)
-                                            .clickable {
-                                                notificationTimes = notificationTimes.toMutableList().apply { removeAt(index) }
-                                            }
-                                    )
-                                }
-                            )
+                ScheduleRuleEditorBlock(
+                    index = index,
+                    totalCount = scheduleRules.size,
+                    rule = rule,
+                    duplicateOfIndex = duplicateOfIndex,
+                    use24Hour = use24Hour,
+                    dateFormatter = dateFormatter,
+                    onRuleChange = { updated -> updateRule(index) { updated } },
+                    onRemoveRule = {
+                        if (scheduleRules.size > 1) {
+                            scheduleRules = scheduleRules.toMutableList().apply { removeAt(index) }
                         }
-
-                        // Add time chip
-                        AssistChip(
-                            onClick = {
-                                editingTimeIndex = -1
-                                showTimePicker = true
-                            },
-                            label = { Text("Add Time") },
-                            leadingIcon = {
-                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            }
-                        )
+                    },
+                    onAddTime = { timePickerTarget = index to -1 },
+                    onEditTime = { timeIdx -> timePickerTarget = index to timeIdx },
+                    onRemoveTime = { timeIdx ->
+                        updateRule(index) { current ->
+                            current.copy(times = current.times.toMutableList().apply { removeAt(timeIdx) })
+                        }
+                    },
+                    onPickDate = { isStartDate ->
+                        datePickerTarget = index to isStartDate
                     }
+                )
+            }
+
+            val canAddSchedule = scheduleRules.size > 1 ||
+                uiFrequencyLabel(scheduleRules.firstOrNull()?.frequency ?: "One-Time") != "One-Time"
+            if (canAddSchedule) {
+                OutlinedButton(
+                    onClick = {
+                        val template = scheduleRules.lastOrNull()
+                        val newRule = if (template != null) {
+                            val fallbackFreq = if (uiFrequencyLabel(template.frequency) == "One-Time") {
+                                "Daily / Weekly"
+                            } else {
+                                template.frequency
+                            }
+                            defaultScheduleRule().copy(
+                                frequency = fallbackFreq,
+                                monthlyType = template.monthlyType,
+                                monthlyWeekOrdinals = template.monthlyWeekOrdinals,
+                                intervalWeeks = template.intervalWeeks,
+                                intervalMonths = template.intervalMonths
+                            )
+                        } else {
+                            defaultScheduleRule()
+                        }
+                        scheduleRules = scheduleRules + newRule
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Add Another Schedule")
                 }
             }
 
-            // ── Section 2: Repeat Dropdown ──────────────────────────────
-            FrequencyDropdown(
-                frequency = frequency,
-                expanded = expandedFreq,
-                onExpandedChange = { expandedFreq = it },
-                onFrequencySelected = { selected ->
-                    frequency = selected
-                    expandedFreq = false
-                }
-            )
-
-            // ── Section 3: Frequency Configuration Card ─────────────────
-            when (frequency) {
-                "One-Time" -> {
-                    DatePickerCard(
-                        dateMillis = selectedDateMillis,
-                        formatter = dateFormatter,
-                        onClick = {
-                            isPickingStartDate = false
-                            showDatePicker = true
-                        },
-                        primaryHour = primaryHour,
-                        primaryMinute = primaryMinute,
-                        extraTimes = extraTimes
-                    )
-                }
-
-                "Daily", "Specific Days", "Weekly", "Daily / Weekly", "Days of the Week" -> {
-                    DaysScheduleCard(
-                        selectedDays = customDays,
-                        onDaysChange = { updated ->
-                            customDays = updated
-                            if (updated.isNotEmpty()) {
-                                val c = Calendar.getInstance().apply { timeInMillis = startDateMillis }
-                                if (!updated.contains(c.get(Calendar.DAY_OF_WEEK))) {
-                                    startDateMillis = getFirstValidDateForDays(startDateMillis, updated, primaryHour, primaryMinute)
-                                }
-                            }
-                        },
-                        intervalWeeks = intervalWeeks,
-                        onIntervalWeeksChange = { intervalWeeks = it },
-                        startDateMillis = startDateMillis,
-                        onStartDateChange = { startDateMillis = it },
-                        onPickCustomDate = {
-                            if (customDays.isNotEmpty()) {
-                                val c = Calendar.getInstance().apply { timeInMillis = startDateMillis }
-                                if (!customDays.contains(c.get(Calendar.DAY_OF_WEEK))) {
-                                    startDateMillis = getFirstValidDateForDays(startDateMillis, customDays, primaryHour, primaryMinute)
-                                }
-                            }
-                            isPickingStartDate = true
-                            showDatePicker = true
-                        },
-                        primaryHour = primaryHour,
-                        primaryMinute = primaryMinute,
-                        extraTimes = extraTimes
-                    )
-                }
-
-                "Monthly" -> {
-                    MonthlyScheduleCard(
-                        monthlyType = monthlyType,
-                        onMonthlyTypeChange = {
-                            monthlyType = it
-                            startDateMillis = getFirstValidMonthlyDate(startDateMillis, it, monthlyDay, monthlyWeekOrdinal, monthlyDayOfWeek, primaryHour, primaryMinute)
-                        },
-                        monthlyDay = monthlyDay,
-                        onMonthlyDayChange = {
-                            monthlyDay = it
-                            startDateMillis = getFirstValidMonthlyDate(startDateMillis, monthlyType, it, monthlyWeekOrdinal, monthlyDayOfWeek, primaryHour, primaryMinute)
-                        },
-                        weekOrdinal = monthlyWeekOrdinal,
-                        onWeekOrdinalChange = {
-                            monthlyWeekOrdinal = it
-                            startDateMillis = getFirstValidMonthlyDate(startDateMillis, monthlyType, monthlyDay, it, monthlyDayOfWeek, primaryHour, primaryMinute)
-                        },
-                        dayOfWeek = monthlyDayOfWeek,
-                        onDayOfWeekChange = {
-                            monthlyDayOfWeek = it
-                            startDateMillis = getFirstValidMonthlyDate(startDateMillis, monthlyType, monthlyDay, monthlyWeekOrdinal, it, primaryHour, primaryMinute)
-                        },
-                        intervalMonths = intervalMonths,
-                        onIntervalMonthsChange = { intervalMonths = it },
-                        startDateMillis = startDateMillis,
-                        onStartDateChange = { startDateMillis = it },
-                        onPickCustomDate = {
-                            startDateMillis = getFirstValidMonthlyDate(startDateMillis, monthlyType, monthlyDay, monthlyWeekOrdinal, monthlyDayOfWeek, primaryHour, primaryMinute)
-                            isPickingStartDate = true
-                            showDatePicker = true
-                        },
-                        primaryHour = primaryHour,
-                        primaryMinute = primaryMinute,
-                        extraTimes = extraTimes
-                    )
-                }
-            }
+            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 
     // ── Date picker dialog ─────────────────────────────────────────
-    if (showDatePicker) {
-        val initialPickerUtc = remember(isPickingStartDate, showDatePicker) {
-            val base = if (isPickingStartDate) {
-                if (frequency in listOf("Daily / Weekly", "Days of the Week", "Weekly", "Daily", "Specific Days") && customDays.isNotEmpty()) {
-                    getFirstValidDateForDays(startDateMillis, customDays, primaryHour, primaryMinute)
-                } else if (frequency == "Monthly") {
-                    getFirstValidMonthlyDate(startDateMillis, monthlyType, monthlyDay, monthlyWeekOrdinal, monthlyDayOfWeek, primaryHour, primaryMinute)
-                } else {
-                    val now = System.currentTimeMillis()
-                    if (startDateMillis < now) now else startDateMillis
-                }
-            } else {
+    val activeDateTarget = datePickerTarget
+    if (activeDateTarget != null) {
+        val (ruleIdx, isPickingStartDate) = activeDateTarget
+        val targetRule = scheduleRules.getOrNull(ruleIdx)
+        if (targetRule != null) {
+            val uiFreq = uiFrequencyLabel(targetRule.frequency)
+            val initialPickerUtc = remember(ruleIdx, isPickingStartDate, activeDateTarget) {
                 val now = System.currentTimeMillis()
-                if (selectedDateMillis < now) now else selectedDateMillis
+                val base = if (isPickingStartDate) {
+                    alignRuleStartDate(targetRule)
+                } else {
+                    if (targetRule.oneTimeDateMillis < now) now else targetRule.oneTimeDateMillis
+                }
+                toUtcMidnight(base)
             }
-            toUtcMidnight(base)
-        }
 
-        val selectableDates = remember(
-            isPickingStartDate,
-            frequency,
-            customDays,
-            monthlyType,
-            monthlyDay,
-            monthlyWeekOrdinal,
-            monthlyDayOfWeek
-        ) {
-            object : SelectableDates {
-                override fun isSelectableDate(utcTimeMillis: Long): Boolean {
-                    val localNow = Calendar.getInstance()
-                    val todayUtc = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
-                        clear()
-                        set(localNow.get(Calendar.YEAR), localNow.get(Calendar.MONTH), localNow.get(Calendar.DAY_OF_MONTH), 0, 0, 0)
-                    }
-                    // Anything before current date is disabled
-                    if (utcTimeMillis < todayUtc.timeInMillis) return false
+            val selectableDates = remember(ruleIdx, isPickingStartDate, targetRule) {
+                object : SelectableDates {
+                    override fun isSelectableDate(utcTimeMillis: Long): Boolean {
+                        val localNow = Calendar.getInstance()
+                        val todayUtc = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                            clear()
+                            set(localNow.get(Calendar.YEAR), localNow.get(Calendar.MONTH), localNow.get(Calendar.DAY_OF_MONTH), 0, 0, 0)
+                        }
+                        if (utcTimeMillis < todayUtc.timeInMillis) return false
 
-                    val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
-                        timeInMillis = utcTimeMillis
-                    }
+                        val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                            timeInMillis = utcTimeMillis
+                        }
 
-                    if (isPickingStartDate) {
-                        when (frequency) {
-                            "Daily / Weekly", "Days of the Week", "Weekly", "Daily", "Specific Days" -> {
-                                if (customDays.isNotEmpty()) {
-                                    return customDays.contains(utcCal.get(Calendar.DAY_OF_WEEK))
+                        if (isPickingStartDate) {
+                            when (uiFreq) {
+                                "Daily / Weekly" -> {
+                                    if (targetRule.customDays.isNotEmpty()) {
+                                        return targetRule.customDays.contains(utcCal.get(Calendar.DAY_OF_WEEK))
+                                    }
                                 }
-                            }
-                            "Monthly" -> {
-                                if (monthlyType == "day_of_month") {
-                                    val maxDay = utcCal.getActualMaximum(Calendar.DAY_OF_MONTH)
-                                    val target = if (monthlyDay >= Reminder.LAST_DAY_OF_MONTH) maxDay else monthlyDay.coerceAtMost(maxDay)
-                                    return utcCal.get(Calendar.DAY_OF_MONTH) == target
-                                } else {
-                                    if (utcCal.get(Calendar.DAY_OF_WEEK) != monthlyDayOfWeek) return false
-                                    val dayOfMonth = utcCal.get(Calendar.DAY_OF_MONTH)
-                                    val maxDay = utcCal.getActualMaximum(Calendar.DAY_OF_MONTH)
-                                    val isLast = (dayOfMonth + 7) > maxDay
-                                    val ord = (dayOfMonth - 1) / 7 + 1
-                                    return if (monthlyWeekOrdinal == Reminder.LAST_WEEK_ORDINAL) isLast else ord == monthlyWeekOrdinal
+                                "Monthly" -> {
+                                    if (targetRule.monthlyType == "day_of_month") {
+                                        val maxDay = utcCal.getActualMaximum(Calendar.DAY_OF_MONTH)
+                                        val days = targetRule.monthlyDays.ifEmpty { listOf(1) }
+                                        return days.any { d ->
+                                            val target = if (d >= Reminder.LAST_DAY_OF_MONTH) maxDay else d.coerceAtMost(maxDay)
+                                            utcCal.get(Calendar.DAY_OF_MONTH) == target
+                                        }
+                                    } else {
+                                        val days = targetRule.monthlyDaysOfWeek.ifEmpty { listOf(Calendar.TUESDAY) }
+                                        if (!days.contains(utcCal.get(Calendar.DAY_OF_WEEK))) return false
+                                        val dayOfMonth = utcCal.get(Calendar.DAY_OF_MONTH)
+                                        val maxDay = utcCal.getActualMaximum(Calendar.DAY_OF_MONTH)
+                                        val isLast = (dayOfMonth + 7) > maxDay
+                                        val ord = (dayOfMonth - 1) / 7 + 1
+                                        val ordinals = targetRule.monthlyWeekOrdinals.ifEmpty { listOf(1) }
+                                        return ordinals.any { o ->
+                                            if (o == Reminder.LAST_WEEK_ORDINAL) isLast else ord == o
+                                        }
+                                    }
                                 }
                             }
                         }
+                        return true
                     }
-                    return true
-                }
 
-                override fun isSelectableYear(year: Int): Boolean {
-                    return year >= Calendar.getInstance().get(Calendar.YEAR)
+                    override fun isSelectableYear(year: Int): Boolean {
+                        return year >= Calendar.getInstance().get(Calendar.YEAR)
+                    }
                 }
             }
-        }
 
-        key(isPickingStartDate, initialPickerUtc) {
-            val datePickerState = rememberDatePickerState(
-                initialSelectedDateMillis = initialPickerUtc,
-                selectableDates = selectableDates
-            )
+            key(ruleIdx, isPickingStartDate, initialPickerUtc) {
+                val datePickerState = rememberDatePickerState(
+                    initialSelectedDateMillis = initialPickerUtc,
+                    selectableDates = selectableDates
+                )
 
-            DatePickerDialog(
-                onDismissRequest = {
-                    showDatePicker = false
-                    isPickingStartDate = false
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            val pickedUtc = datePickerState.selectedDateMillis
-                            if (pickedUtc != null) {
-                                val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
-                                    timeInMillis = pickedUtc
-                                }
-                                if (isPickingStartDate) {
-                                    val localCal = Calendar.getInstance().apply {
-                                        timeInMillis = startDateMillis
-                                        set(Calendar.YEAR, utcCal.get(Calendar.YEAR))
-                                        set(Calendar.MONTH, utcCal.get(Calendar.MONTH))
-                                        set(Calendar.DAY_OF_MONTH, utcCal.get(Calendar.DAY_OF_MONTH))
+                DatePickerDialog(
+                    onDismissRequest = { datePickerTarget = null },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                val pickedUtc = datePickerState.selectedDateMillis
+                                if (pickedUtc != null) {
+                                    val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                                        timeInMillis = pickedUtc
                                     }
-                                    startDateMillis = localCal.timeInMillis
-                                } else {
-                                    val localCal = Calendar.getInstance().apply {
-                                        timeInMillis = selectedDateMillis
-                                        set(Calendar.YEAR, utcCal.get(Calendar.YEAR))
-                                        set(Calendar.MONTH, utcCal.get(Calendar.MONTH))
-                                        set(Calendar.DAY_OF_MONTH, utcCal.get(Calendar.DAY_OF_MONTH))
+                                    updateRule(ruleIdx) { current ->
+                                        val base = if (isPickingStartDate) current.startMillis else current.oneTimeDateMillis
+                                        val localCal = Calendar.getInstance().apply {
+                                            timeInMillis = if (base > 0L) base else System.currentTimeMillis()
+                                            set(Calendar.YEAR, utcCal.get(Calendar.YEAR))
+                                            set(Calendar.MONTH, utcCal.get(Calendar.MONTH))
+                                            set(Calendar.DAY_OF_MONTH, utcCal.get(Calendar.DAY_OF_MONTH))
+                                        }
+                                        if (isPickingStartDate) {
+                                            current.copy(startMillis = localCal.timeInMillis)
+                                        } else {
+                                            current.copy(oneTimeDateMillis = localCal.timeInMillis)
+                                        }
                                     }
-                                    selectedDateMillis = localCal.timeInMillis
                                 }
-                            }
-                            showDatePicker = false
-                            isPickingStartDate = false
-                        },
-                        enabled = datePickerState.selectedDateMillis != null
-                    ) { Text("OK") }
-                },
-                dismissButton = {
-                    TextButton(onClick = {
-                        showDatePicker = false
-                        isPickingStartDate = false
-                    }) { Text("Cancel") }
+                                datePickerTarget = null
+                            },
+                            enabled = datePickerState.selectedDateMillis != null
+                        ) { Text("OK") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { datePickerTarget = null }) { Text("Cancel") }
+                    }
+                ) {
+                    DatePicker(state = datePickerState)
                 }
-            ) {
-                DatePicker(state = datePickerState)
             }
         }
     }
 
     // ── Time picker dialog ─────────────────────────────────────────
-    if (showTimePicker) {
-        val initialH: Int
-        val initialM: Int
-        if (editingTimeIndex in notificationTimes.indices) {
-            val parts = notificationTimes[editingTimeIndex].split(":")
-            initialH = parts.getOrNull(0)?.toIntOrNull() ?: 9
-            initialM = parts.getOrNull(1)?.toIntOrNull() ?: 0
-        } else {
-            val nowCal = Calendar.getInstance()
-            initialH = nowCal.get(Calendar.HOUR_OF_DAY)
-            initialM = nowCal.get(Calendar.MINUTE)
-        }
-        val timePickerState = rememberTimePickerState(
-            initialHour = initialH,
-            initialMinute = initialM,
-            is24Hour = use24Hour
-        )
+    val activeTimeTarget = timePickerTarget
+    if (activeTimeTarget != null) {
+        val (ruleIdx, editingTimeIdx) = activeTimeTarget
+        val targetRule = scheduleRules.getOrNull(ruleIdx)
+        if (targetRule != null) {
+            val initialH: Int
+            val initialM: Int
+            if (editingTimeIdx in targetRule.times.indices) {
+                val parts = targetRule.times[editingTimeIdx].split(":")
+                initialH = parts.getOrNull(0)?.toIntOrNull() ?: 9
+                initialM = parts.getOrNull(1)?.toIntOrNull() ?: 0
+            } else {
+                val nowCal = Calendar.getInstance()
+                initialH = nowCal.get(Calendar.HOUR_OF_DAY)
+                initialM = nowCal.get(Calendar.MINUTE)
+            }
+            val timePickerState = rememberTimePickerState(
+                initialHour = initialH,
+                initialMinute = initialM,
+                is24Hour = use24Hour
+            )
 
-        AlertDialog(
-            onDismissRequest = { showTimePicker = false },
-            confirmButton = {
-                TextButton(onClick = {
-                    val h = timePickerState.hour
-                    val m = timePickerState.minute
-                    val formatted = String.format("%02d:%02d", h, m)
-                    if (editingTimeIndex in notificationTimes.indices) {
-                        notificationTimes = notificationTimes.toMutableList().apply {
-                            set(editingTimeIndex, formatted)
+            AlertDialog(
+                onDismissRequest = { timePickerTarget = null },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val h = timePickerState.hour
+                        val m = timePickerState.minute
+                        val formatted = String.format(Locale.US, "%02d:%02d", h, m)
+                        updateRule(ruleIdx) { current ->
+                            val updatedTimes = if (editingTimeIdx in current.times.indices) {
+                                current.times.toMutableList().apply { set(editingTimeIdx, formatted) }
+                            } else {
+                                if (current.times.contains(formatted)) current.times else current.times + formatted
+                            }
+                            current.copy(times = updatedTimes)
                         }
-                    } else {
-                        if (!notificationTimes.contains(formatted)) {
-                            notificationTimes = notificationTimes + formatted
-                        }
-                    }
-                    showTimePicker = false
-                }) { Text("OK") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showTimePicker = false }) { Text("Cancel") }
-            },
-            text = { TimePicker(state = timePickerState) }
-        )
+                        timePickerTarget = null
+                    }) { Text("OK") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { timePickerTarget = null }) { Text("Cancel") }
+                },
+                text = { TimePicker(state = timePickerState) }
+            )
+        }
     }
 }
 
 // ════════════════════════════════════════════════════════════════════
-// Frequency Dropdown
+// Per-Rule Schedule Editor Block
 // ════════════════════════════════════════════════════════════════════
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun ScheduleRuleEditorBlock(
+    index: Int,
+    totalCount: Int,
+    rule: ScheduleRule,
+    duplicateOfIndex: Int?,
+    use24Hour: Boolean,
+    dateFormatter: SimpleDateFormat,
+    onRuleChange: (ScheduleRule) -> Unit,
+    onRemoveRule: () -> Unit,
+    onAddTime: () -> Unit,
+    onEditTime: (Int) -> Unit,
+    onRemoveTime: (Int) -> Unit,
+    onPickDate: (isStartDate: Boolean) -> Unit
+) {
+    val uiFreq = uiFrequencyLabel(rule.frequency)
+    var expandedFreq by remember { mutableStateOf(false) }
+
+    val primaryHour = rule.times.firstOrNull()?.split(":")?.getOrNull(0)?.toIntOrNull() ?: -1
+    val primaryMinute = rule.times.firstOrNull()?.split(":")?.getOrNull(1)?.toIntOrNull() ?: -1
+    val extraTimes = if (rule.times.size > 1) rule.times.drop(1) else emptyList()
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (totalCount > 1) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Schedule ${index + 1}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onRemoveRule, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = "Remove Schedule",
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+
+        // Notification Times Card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        Icons.Default.Notifications,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        if (totalCount > 1) "Times (Schedule ${index + 1})" else "Notification Times",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    rule.times.forEachIndexed { timeIdx, timeStr ->
+                        InputChip(
+                            selected = true,
+                            onClick = { onEditTime(timeIdx) },
+                            label = {
+                                Text(
+                                    formatTimeStr(timeStr, use24Hour),
+                                    fontWeight = FontWeight.Medium
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Default.Notifications, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            trailingIcon = {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Remove",
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clickable { onRemoveTime(timeIdx) }
+                                )
+                            }
+                        )
+                    }
+
+                    AssistChip(
+                        onClick = onAddTime,
+                        label = { Text("Add Time") },
+                        leadingIcon = {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                    )
+                }
+            }
+        }
+
+        // Repeat Dropdown
+        FrequencyDropdown(
+            frequency = uiFreq,
+            allowOneTime = totalCount <= 1,
+            expanded = expandedFreq,
+            onExpandedChange = { expandedFreq = it },
+            onFrequencySelected = { selected ->
+                expandedFreq = false
+                val updated = rule.copy(frequency = selected)
+                onRuleChange(updated.copy(startMillis = alignRuleStartDate(updated)))
+            }
+        )
+
+        if (duplicateOfIndex != null) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.errorContainer
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Duplicate of Schedule ${duplicateOfIndex + 1}. Change the times or pattern, or remove it.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+
+        // Pattern Card
+        when (uiFreq) {
+            "One-Time" -> {
+                DatePickerCard(
+                    dateMillis = if (rule.oneTimeDateMillis > 0L) rule.oneTimeDateMillis else System.currentTimeMillis(),
+                    formatter = dateFormatter,
+                    onClick = { onPickDate(false) },
+                    primaryHour = primaryHour,
+                    primaryMinute = primaryMinute,
+                    extraTimes = extraTimes
+                )
+            }
+
+            "Daily / Weekly" -> {
+                DaysScheduleCard(
+                    selectedDays = rule.customDays.toSet(),
+                    onDaysChange = { updatedDays ->
+                        val nextRule = rule.copy(customDays = updatedDays.toList())
+                        onRuleChange(nextRule.copy(startMillis = alignRuleStartDate(nextRule)))
+                    },
+                    intervalWeeks = rule.intervalWeeks,
+                    onIntervalWeeksChange = { onRuleChange(rule.copy(intervalWeeks = it)) },
+                    startDateMillis = rule.startMillis,
+                    onPickCustomDate = {
+                        onRuleChange(rule.copy(startMillis = alignRuleStartDate(rule)))
+                        onPickDate(true)
+                    },
+                    primaryHour = primaryHour,
+                    primaryMinute = primaryMinute,
+                    extraTimes = extraTimes
+                )
+            }
+
+            "Monthly" -> {
+                MonthlyScheduleCard(
+                    monthlyType = rule.monthlyType,
+                    onMonthlyTypeChange = { type ->
+                        val next = rule.copy(monthlyType = type)
+                        onRuleChange(next.copy(startMillis = alignRuleStartDate(next)))
+                    },
+                    selectedDaysOfMonth = rule.monthlyDays.toSet(),
+                    onSelectedDaysOfMonthChange = { days ->
+                        val next = rule.copy(monthlyDays = days.toList().sorted())
+                        onRuleChange(next.copy(startMillis = alignRuleStartDate(next)))
+                    },
+                    selectedOrdinals = rule.monthlyWeekOrdinals.toSet(),
+                    onSelectedOrdinalsChange = { ords ->
+                        val next = rule.copy(monthlyWeekOrdinals = ords.toList().sorted())
+                        onRuleChange(next.copy(startMillis = alignRuleStartDate(next)))
+                    },
+                    selectedWeekdays = rule.monthlyDaysOfWeek.toSet(),
+                    onSelectedWeekdaysChange = { wds ->
+                        val next = rule.copy(monthlyDaysOfWeek = wds.toList())
+                        onRuleChange(next.copy(startMillis = alignRuleStartDate(next)))
+                    },
+                    intervalMonths = rule.intervalMonths,
+                    onIntervalMonthsChange = { onRuleChange(rule.copy(intervalMonths = it)) },
+                    startDateMillis = rule.startMillis,
+                    onPickCustomDate = {
+                        onRuleChange(rule.copy(startMillis = alignRuleStartDate(rule)))
+                        onPickDate(true)
+                    },
+                    primaryHour = primaryHour,
+                    primaryMinute = primaryMinute,
+                    extraTimes = extraTimes
+                )
+            }
+        }
+
+        if (totalCount > 1 && index < totalCount - 1) {
+            HorizontalDivider(modifier = Modifier.padding(top = 4.dp))
+        }
+    }
+}
+
+// ════════════════════════════════════════════════════════════════════
+// Shared Weekday Selector & Frequency Dropdown
+// ════════════════════════════════════════════════════════════════════
+
+@Composable
+private fun WeekdaySelector(
+    selectedDays: Set<Int>,
+    onDaysChange: (Set<Int>) -> Unit
+) {
+    val daysList = listOf(
+        "M" to Calendar.MONDAY,
+        "T" to Calendar.TUESDAY,
+        "W" to Calendar.WEDNESDAY,
+        "T" to Calendar.THURSDAY,
+        "F" to Calendar.FRIDAY,
+        "S" to Calendar.SATURDAY,
+        "S" to Calendar.SUNDAY
+    )
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        FilterChip(
+            selected = selectedDays.containsAll(ALL_7_DAYS_SET),
+            onClick = { onDaysChange(ALL_7_DAYS_SET) },
+            label = { Text("All Days") }
+        )
+        FilterChip(
+            selected = selectedDays == ALL_WEEKDAYS_SET,
+            onClick = { onDaysChange(ALL_WEEKDAYS_SET) },
+            label = { Text("Weekdays") }
+        )
+        FilterChip(
+            selected = selectedDays == ALL_WEEKENDS_SET,
+            onClick = { onDaysChange(ALL_WEEKENDS_SET) },
+            label = { Text("Weekends") }
+        )
+    }
+
+    Text("Select Days:", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        daysList.forEach { (label, value) ->
+            val isSelected = selectedDays.contains(value)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (isSelected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.surfaceVariant
+                    )
+                    .clickable {
+                        val updated = if (isSelected) selectedDays - value else selectedDays + value
+                        onDaysChange(updated)
+                    }
+            ) {
+                Text(
+                    label,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary
+                    else MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FrequencyDropdown(
     frequency: String,
+    allowOneTime: Boolean,
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     onFrequencySelected: (String) -> Unit
 ) {
-    val options = listOf(
-        "One-Time",
-        "Daily / Weekly",
-        "Monthly"
-    )
+    val options = if (allowOneTime) {
+        listOf("One-Time", "Daily / Weekly", "Monthly")
+    } else {
+        listOf("Daily / Weekly", "Monthly")
+    }
 
     ExposedDropdownMenuBox(
         expanded = expanded,
@@ -644,10 +764,10 @@ private fun FrequencyDropdown(
 }
 
 // ════════════════════════════════════════════════════════════════════
-// Days Schedule Card (For Daily / Specific Days)
+// Days Schedule Card (For Daily / Weekly)
 // ════════════════════════════════════════════════════════════════════
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DaysScheduleCard(
     selectedDays: Set<Int>,
@@ -655,29 +775,11 @@ private fun DaysScheduleCard(
     intervalWeeks: Int,
     onIntervalWeeksChange: (Int) -> Unit,
     startDateMillis: Long,
-    onStartDateChange: (Long) -> Unit,
     onPickCustomDate: () -> Unit,
     primaryHour: Int,
     primaryMinute: Int,
     extraTimes: List<String>
 ) {
-    val weekdays = setOf(
-        Calendar.MONDAY, Calendar.TUESDAY, Calendar.WEDNESDAY,
-        Calendar.THURSDAY, Calendar.FRIDAY
-    )
-    val weekends = setOf(Calendar.SATURDAY, Calendar.SUNDAY)
-    val all7Days = weekdays + weekends
-
-    val daysList = listOf(
-        "M" to Calendar.MONDAY,
-        "T" to Calendar.TUESDAY,
-        "W" to Calendar.WEDNESDAY,
-        "T" to Calendar.THURSDAY,
-        "F" to Calendar.FRIDAY,
-        "S" to Calendar.SATURDAY,
-        "S" to Calendar.SUNDAY
-    )
-
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
@@ -687,63 +789,13 @@ private fun DaysScheduleCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Quick preset chips
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = selectedDays.containsAll(all7Days),
-                    onClick = { onDaysChange(all7Days) },
-                    label = { Text("All Days") }
-                )
-                FilterChip(
-                    selected = selectedDays == weekdays,
-                    onClick = { onDaysChange(weekdays) },
-                    label = { Text("Weekdays") }
-                )
-                FilterChip(
-                    selected = selectedDays == weekends,
-                    onClick = { onDaysChange(weekends) },
-                    label = { Text("Weekends") }
-                )
-            }
-
-            // Day circles M T W T F S S
-            Text("Select Days:", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                daysList.forEach { (label, value) ->
-                    val isSelected = selectedDays.contains(value)
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (isSelected) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.surfaceVariant
-                            )
-                            .clickable {
-                                val updated = if (isSelected) selectedDays - value else selectedDays + value
-                                onDaysChange(updated)
-                            }
-                    ) {
-                        Text(
-                            label,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary
-                            else MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-            }
+            WeekdaySelector(
+                selectedDays = selectedDays,
+                onDaysChange = onDaysChange
+            )
 
             HorizontalDivider()
 
-            // Recurrence cycle dropdown
             var expandedInterval by remember { mutableStateOf(false) }
             var showCustomWeeksDialog by remember { mutableStateOf(false) }
             val intervalOptions = listOf(
@@ -813,57 +865,13 @@ private fun DaysScheduleCard(
                 )
             }
 
-            // Start recurrence from selector (When intervalWeeks > 1)
             if (intervalWeeks > 1 && selectedDays.isNotEmpty()) {
-                HorizontalDivider()
-
-                Text(
-                    "Start Recurrence From:",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold
+                StartDatePickerRow(
+                    startDateMillis = startDateMillis,
+                    onPickCustomDate = onPickCustomDate
                 )
-
-                Surface(
-                    onClick = onPickCustomDate,
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.Default.DateRange,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Start Date",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                SimpleDateFormat("EEEE, MMM d, yyyy", Locale.getDefault()).format(Date(startDateMillis)),
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                        Text(
-                            "Pick Date",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
             }
 
-            // Detailed explanation banner
             SchedulePreviewBanner(
                 text = FrequencyFormatter.getDaysScheduleExplanation(
                     selectedDays = selectedDays,
@@ -880,7 +888,7 @@ private fun DaysScheduleCard(
 }
 
 // ════════════════════════════════════════════════════════════════════
-// Monthly Schedule Card
+// Monthly Schedule Card (Multi-Date & Multi-Ordinal/Weekday)
 // ════════════════════════════════════════════════════════════════════
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -888,16 +896,15 @@ private fun DaysScheduleCard(
 private fun MonthlyScheduleCard(
     monthlyType: String,
     onMonthlyTypeChange: (String) -> Unit,
-    monthlyDay: Int,
-    onMonthlyDayChange: (Int) -> Unit,
-    weekOrdinal: Int,
-    onWeekOrdinalChange: (Int) -> Unit,
-    dayOfWeek: Int,
-    onDayOfWeekChange: (Int) -> Unit,
+    selectedDaysOfMonth: Set<Int>,
+    onSelectedDaysOfMonthChange: (Set<Int>) -> Unit,
+    selectedOrdinals: Set<Int>,
+    onSelectedOrdinalsChange: (Set<Int>) -> Unit,
+    selectedWeekdays: Set<Int>,
+    onSelectedWeekdaysChange: (Set<Int>) -> Unit,
     intervalMonths: Int,
     onIntervalMonthsChange: (Int) -> Unit,
     startDateMillis: Long,
-    onStartDateChange: (Long) -> Unit,
     onPickCustomDate: () -> Unit,
     primaryHour: Int,
     primaryMinute: Int,
@@ -912,7 +919,6 @@ private fun MonthlyScheduleCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Pattern mode selector: By Date vs By Weekday
             Text("Monthly Rule:", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -930,146 +936,45 @@ private fun MonthlyScheduleCard(
                 )
             }
 
-            // Mode 1: By Date of Month (1st, 2nd, ... 31st, Last Day)
             if (monthlyType == "day_of_month") {
-                var expandedDay by remember { mutableStateOf(false) }
-                val dayOptions = buildList {
-                    for (d in 1..31) {
-                        val suffix = when (d) {
-                            1, 21, 31 -> "${d}st"
-                            2, 22 -> "${d}nd"
-                            3, 23 -> "${d}rd"
-                            else -> "${d}th"
-                        }
-                        add(d to suffix)
-                    }
-                    add(Reminder.LAST_DAY_OF_MONTH to "Last Day of the Month")
-                }
-
-                ExposedDropdownMenuBox(
-                    expanded = expandedDay,
-                    onExpandedChange = { expandedDay = !expandedDay }
-                ) {
-                    val currentText = dayOptions.firstOrNull { it.first == monthlyDay }?.second
-                        ?: if (monthlyDay == Reminder.LAST_DAY_OF_MONTH) "Last Day of the Month" else "${monthlyDay}th"
-
-                    OutlinedTextField(
-                        value = currentText,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("Day of Month") },
-                        modifier = Modifier.menuAnchor().fillMaxWidth(),
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expandedDay) }
-                    )
-                    ExposedDropdownMenu(
-                        expanded = expandedDay,
-                        onDismissRequest = { expandedDay = false }
-                    ) {
-                        dayOptions.forEach { (d, label) ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        label,
-                                        fontWeight = if (d == Reminder.LAST_DAY_OF_MONTH) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (d == Reminder.LAST_DAY_OF_MONTH) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                    )
-                                },
-                                onClick = {
-                                    onMonthlyDayChange(d)
-                                    expandedDay = false
-                                }
-                            )
-                        }
-                    }
-                }
+                MonthDateGridSelector(
+                    selectedDays = selectedDaysOfMonth,
+                    onDaysChange = onSelectedDaysOfMonthChange
+                )
             } else {
-                // Mode 2: By Day of Week (e.g. 2nd Tuesday)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Text("Select Occurrence(s):", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                val ordinals = listOf(
+                    1 to "1st",
+                    2 to "2nd",
+                    3 to "3rd",
+                    4 to "4th",
+                    Reminder.LAST_WEEK_ORDINAL to "Last"
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    // Ordinal
-                    var expandedOrd by remember { mutableStateOf(false) }
-                    val ordinals = listOf(
-                        1 to "1st", 2 to "2nd", 3 to "3rd", 4 to "4th",
-                        Reminder.LAST_WEEK_ORDINAL to "Last"
-                    )
-
-                    ExposedDropdownMenuBox(
-                        expanded = expandedOrd,
-                        onExpandedChange = { expandedOrd = !expandedOrd },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        OutlinedTextField(
-                            value = ordinals.firstOrNull { it.first == weekOrdinal }?.second ?: "1st",
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text("Occurrence") },
-                            modifier = Modifier.menuAnchor().fillMaxWidth(),
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expandedOrd) }
+                    ordinals.forEach { (ordVal, label) ->
+                        val isSelected = selectedOrdinals.contains(ordVal)
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                val updated = if (isSelected) selectedOrdinals - ordVal else selectedOrdinals + ordVal
+                                onSelectedOrdinalsChange(updated)
+                            },
+                            label = { Text(label) }
                         )
-                        ExposedDropdownMenu(
-                            expanded = expandedOrd,
-                            onDismissRequest = { expandedOrd = false }
-                        ) {
-                            ordinals.forEach { (ordVal, label) ->
-                                DropdownMenuItem(
-                                    text = { Text(label) },
-                                    onClick = {
-                                        onWeekOrdinalChange(ordVal)
-                                        expandedOrd = false
-                                    }
-                                )
-                            }
-                        }
-                    }
-
-                    // Weekday
-                    var expandedWd by remember { mutableStateOf(false) }
-                    val weekdaysList = listOf(
-                        Calendar.MONDAY to "Monday",
-                        Calendar.TUESDAY to "Tuesday",
-                        Calendar.WEDNESDAY to "Wednesday",
-                        Calendar.THURSDAY to "Thursday",
-                        Calendar.FRIDAY to "Friday",
-                        Calendar.SATURDAY to "Saturday",
-                        Calendar.SUNDAY to "Sunday"
-                    )
-
-                    ExposedDropdownMenuBox(
-                        expanded = expandedWd,
-                        onExpandedChange = { expandedWd = !expandedWd },
-                        modifier = Modifier.weight(1.5f)
-                    ) {
-                        OutlinedTextField(
-                            value = weekdaysList.firstOrNull { it.first == dayOfWeek }?.second ?: "Tuesday",
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text("Weekday") },
-                            modifier = Modifier.menuAnchor().fillMaxWidth(),
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expandedWd) }
-                        )
-                        ExposedDropdownMenu(
-                            expanded = expandedWd,
-                            onDismissRequest = { expandedWd = false }
-                        ) {
-                            weekdaysList.forEach { (dwVal, label) ->
-                                DropdownMenuItem(
-                                    text = { Text(label) },
-                                    onClick = {
-                                        onDayOfWeekChange(dwVal)
-                                        expandedWd = false
-                                    }
-                                )
-                            }
-                        }
                     }
                 }
+
+                WeekdaySelector(
+                    selectedDays = selectedWeekdays,
+                    onDaysChange = onSelectedWeekdaysChange
+                )
             }
 
             HorizontalDivider()
 
-            // Repeat every N months
             var expandedMonthInterval by remember { mutableStateOf(false) }
             var showCustomMonthsDialog by remember { mutableStateOf(false) }
             val monthIntervalOptions = listOf(
@@ -1140,63 +1045,19 @@ private fun MonthlyScheduleCard(
                 )
             }
 
-            // Start recurrence from selector (When intervalMonths > 1)
             if (intervalMonths > 1) {
-                HorizontalDivider()
-
-                Text(
-                    "Start Recurrence From:",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold
+                StartDatePickerRow(
+                    startDateMillis = startDateMillis,
+                    onPickCustomDate = onPickCustomDate
                 )
-
-                Surface(
-                    onClick = onPickCustomDate,
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.Default.DateRange,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Start Date",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                SimpleDateFormat("EEEE, MMM d, yyyy", Locale.getDefault()).format(Date(startDateMillis)),
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                        Text(
-                            "Pick Date",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
             }
 
-            // Detailed explanation banner
             SchedulePreviewBanner(
                 text = FrequencyFormatter.getMonthlyScheduleExplanation(
                     monthlyType = monthlyType,
-                    monthlyDay = monthlyDay,
-                    weekOrdinal = weekOrdinal,
-                    dayOfWeek = dayOfWeek,
+                    monthlyDays = selectedDaysOfMonth,
+                    weekOrdinals = selectedOrdinals,
+                    daysOfWeek = selectedWeekdays,
                     intervalMonths = intervalMonths,
                     primaryHour = primaryHour,
                     primaryMinute = primaryMinute,
@@ -1209,9 +1070,121 @@ private fun MonthlyScheduleCard(
     }
 }
 
+@Composable
+private fun MonthDateGridSelector(
+    selectedDays: Set<Int>,
+    onDaysChange: (Set<Int>) -> Unit
+) {
+    Text("Select Date(s):", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+
+    val rows = (1..31).chunked(7)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        rows.forEach { rowDays ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                rowDays.forEach { day ->
+                    val isSelected = selectedDays.contains(day)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (isSelected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surface
+                            )
+                            .clickable {
+                                val updated = if (isSelected) selectedDays - day else selectedDays + day
+                                onDaysChange(updated)
+                            }
+                    ) {
+                        Text(
+                            text = "$day",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                repeat(7 - rowDays.size) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+
+    val lastSelected = selectedDays.contains(Reminder.LAST_DAY_OF_MONTH)
+    FilterChip(
+        selected = lastSelected,
+        onClick = {
+            val updated = if (lastSelected) selectedDays - Reminder.LAST_DAY_OF_MONTH
+            else selectedDays + Reminder.LAST_DAY_OF_MONTH
+            onDaysChange(updated)
+        },
+        label = { Text("Last Day of the Month") }
+    )
+}
+
 // ════════════════════════════════════════════════════════════════════
 // Supporting Composables
 // ════════════════════════════════════════════════════════════════════
+
+@Composable
+private fun StartDatePickerRow(
+    startDateMillis: Long,
+    onPickCustomDate: () -> Unit
+) {
+    HorizontalDivider()
+
+    Text(
+        "Start Recurrence From:",
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold
+    )
+
+    Surface(
+        onClick = onPickCustomDate,
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Default.DateRange,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "Start Date",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    SimpleDateFormat("EEEE, MMM d, yyyy", Locale.getDefault()).format(Date(startDateMillis)),
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Text(
+                "Pick Date",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
 
 @Composable
 private fun DatePickerCard(
@@ -1231,9 +1204,7 @@ private fun DatePickerCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.DateRange, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Spacer(modifier = Modifier.width(16.dp))
                 Column {
@@ -1290,6 +1261,77 @@ private fun SchedulePreviewBanner(text: String) {
 // Helpers & Save Logic
 // ════════════════════════════════════════════════════════════════════
 
+private fun defaultScheduleRule(): ScheduleRule {
+    val now = System.currentTimeMillis()
+    val todayDow = Calendar.getInstance().get(Calendar.DAY_OF_WEEK)
+    return ScheduleRule(
+        frequency = "One-Time",
+        times = emptyList(),
+        oneTimeDateMillis = now,
+        customDays = listOf(todayDow),
+        intervalDays = 1,
+        intervalWeeks = 1,
+        monthlyType = "day_of_month",
+        monthlyDays = listOf(1),
+        monthlyWeekOrdinals = listOf(1),
+        monthlyDaysOfWeek = listOf(todayDow),
+        intervalMonths = 1,
+        startMillis = now
+    )
+}
+
+private fun normalizeRuleForEditor(rule: ScheduleRule, fallbackMillis: Long): ScheduleRule {
+    val uiFreq = uiFrequencyLabel(rule.frequency)
+    val days = when {
+        rule.customDays.isNotEmpty() -> rule.customDays
+        rule.frequency == "Daily" -> ALL_7_DAYS_SET.toList()
+        else -> listOf(Calendar.getInstance().get(Calendar.DAY_OF_WEEK))
+    }
+    val start = if (rule.startMillis > 0L) rule.startMillis else fallbackMillis
+    val oneTimeDate = if (rule.oneTimeDateMillis > 0L) rule.oneTimeDateMillis else fallbackMillis
+    return rule.copy(
+        frequency = uiFreq,
+        oneTimeDateMillis = oneTimeDate,
+        customDays = days,
+        monthlyDays = rule.monthlyDays.ifEmpty { listOf(1) },
+        monthlyWeekOrdinals = rule.monthlyWeekOrdinals.ifEmpty { listOf(1) },
+        monthlyDaysOfWeek = rule.monthlyDaysOfWeek.ifEmpty { listOf(Calendar.TUESDAY) },
+        startMillis = start
+    )
+}
+
+private fun uiFrequencyLabel(frequency: String): String = when (frequency) {
+    "Weekly", "Daily", "Specific Days", "Days of the Week", "Daily / Weekly" -> "Daily / Weekly"
+    else -> frequency
+}
+
+private fun alignRuleStartDate(rule: ScheduleRule): Long {
+    val primaryH = rule.times.firstOrNull()?.split(":")?.getOrNull(0)?.toIntOrNull() ?: -1
+    val primaryM = rule.times.firstOrNull()?.split(":")?.getOrNull(1)?.toIntOrNull() ?: -1
+    val base = if (rule.startMillis > 0L) rule.startMillis else System.currentTimeMillis()
+    return when (uiFrequencyLabel(rule.frequency)) {
+        "Daily / Weekly" -> {
+            val days = rule.customDays.toSet()
+            if (days.isNotEmpty()) {
+                val c = Calendar.getInstance().apply { timeInMillis = base }
+                if (!days.contains(c.get(Calendar.DAY_OF_WEEK))) {
+                    getFirstValidDateForDays(base, days, primaryH, primaryM)
+                } else base
+            } else base
+        }
+        "Monthly" -> getFirstValidMonthlyDate(
+            baseMillis = base,
+            monthlyType = rule.monthlyType,
+            monthlyDays = rule.monthlyDays.toSet(),
+            weekOrdinals = rule.monthlyWeekOrdinals.toSet(),
+            daysOfWeek = rule.monthlyDaysOfWeek.toSet(),
+            primaryH = primaryH,
+            primaryM = primaryM
+        )
+        else -> base
+    }
+}
+
 private fun getFirstValidDateForDays(baseMillis: Long, days: Set<Int>, primaryH: Int, primaryM: Int): Long {
     if (days.isEmpty()) return baseMillis
     val now = Calendar.getInstance()
@@ -1316,12 +1358,14 @@ private fun getFirstValidDateForDays(baseMillis: Long, days: Set<Int>, primaryH:
 private fun getFirstValidMonthlyDate(
     baseMillis: Long,
     monthlyType: String,
-    monthlyDay: Int,
-    weekOrdinal: Int,
-    dayOfWeek: Int,
+    monthlyDays: Set<Int>,
+    weekOrdinals: Set<Int>,
+    daysOfWeek: Set<Int>,
     primaryH: Int,
     primaryM: Int
 ): Long {
+    val h = if (primaryH >= 0) primaryH else 9
+    val m = if (primaryM >= 0) primaryM else 0
     val now = Calendar.getInstance()
     val todayMidnight = Calendar.getInstance().apply {
         set(now.get(Calendar.YEAR), now.get(Calendar.MONTH), now.get(Calendar.DAY_OF_MONTH), 0, 0, 0)
@@ -1330,29 +1374,31 @@ private fun getFirstValidMonthlyDate(
     val startCal = Calendar.getInstance().apply {
         timeInMillis = if (baseMillis < todayMidnight.timeInMillis) todayMidnight.timeInMillis else baseMillis
     }
-    for (m in 0..12) {
+    for (monthOffset in 0..12) {
         val testCal = (startCal.clone() as Calendar).apply {
-            add(Calendar.MONTH, m)
-            set(Calendar.HOUR_OF_DAY, if (primaryH >= 0) primaryH else 9)
-            set(Calendar.MINUTE, if (primaryM >= 0) primaryM else 0)
+            set(Calendar.DAY_OF_MONTH, 1)
+            add(Calendar.MONTH, monthOffset)
+            set(Calendar.HOUR_OF_DAY, h)
+            set(Calendar.MINUTE, m)
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }
-        val targetMillis = if (monthlyType == "day_of_month") {
+        val candidates = if (monthlyType == "day_of_month") {
             val maxDay = testCal.getActualMaximum(Calendar.DAY_OF_MONTH)
-            val d = if (monthlyDay >= Reminder.LAST_DAY_OF_MONTH) maxDay else monthlyDay.coerceAtMost(maxDay)
-            testCal.set(Calendar.DAY_OF_MONTH, d)
-            testCal.timeInMillis
+            monthlyDays.map { d ->
+                val target = if (d >= Reminder.LAST_DAY_OF_MONTH) maxDay else d.coerceIn(1, maxDay)
+                (testCal.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, target) }.timeInMillis
+            }
         } else {
-            AlarmScheduler.findNthWeekdayInMonth(
-                testCal, weekOrdinal, dayOfWeek,
-                if (primaryH >= 0) primaryH else 9,
-                if (primaryM >= 0) primaryM else 0
-            )
-        }
-        if (targetMillis >= todayMidnight.timeInMillis) {
-            return targetMillis
-        }
+            weekOrdinals.flatMap { ord ->
+                daysOfWeek.map { dow ->
+                    AlarmScheduler.findNthWeekdayInMonth(testCal, ord, dow, h, m)
+                }
+            }
+        }.sorted()
+
+        val firstValid = candidates.firstOrNull { it >= todayMidnight.timeInMillis }
+        if (firstValid != null) return firstValid
     }
     return baseMillis
 }
@@ -1375,22 +1421,11 @@ private fun formatTimeStr(timeStr: String, is24Hour: Boolean): String {
 }
 
 private fun saveReminder(
-    context: android.content.Context,
+    context: Context,
     existing: Reminder?,
     title: String,
     desc: String,
-    frequency: String,
-    customDays: Set<Int>,
-    selectedDateMillis: Long,
-    startDateMillis: Long,
-    notificationTimes: List<String>,
-    intervalDays: Int,
-    intervalWeeks: Int,
-    monthlyType: String,
-    monthlyDay: Int,
-    monthlyWeekOrdinal: Int,
-    monthlyDayOfWeek: Int,
-    intervalMonths: Int,
+    scheduleRules: List<ScheduleRule>,
     onBack: () -> Unit
 ) {
     if (title.isBlank()) {
@@ -1398,96 +1433,87 @@ private fun saveReminder(
         return
     }
 
-    if (notificationTimes.isEmpty()) {
-        Toast.makeText(context, "Please add at least one notification time", Toast.LENGTH_SHORT).show()
+    val normalizedRules = mutableListOf<ScheduleRule>()
+    for (rule in scheduleRules) {
+        if (rule.times.isEmpty()) {
+            Toast.makeText(context, "Please add at least one notification time", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val actualFreq = when (rule.frequency) {
+            "Daily", "Specific Days", "Weekly", "Daily / Weekly", "Days of the Week" -> {
+                if (rule.customDays.isEmpty()) {
+                    Toast.makeText(context, "Select at least one day", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                if (rule.customDays.size == 7 && rule.intervalWeeks == 1) "Daily" else "Weekly"
+            }
+            "Monthly" -> {
+                if (rule.monthlyType == "day_of_month" && rule.monthlyDays.isEmpty()) {
+                    Toast.makeText(context, "Select at least one date of the month", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                if (rule.monthlyType == "day_of_week") {
+                    if (rule.monthlyWeekOrdinals.isEmpty()) {
+                        Toast.makeText(context, "Select at least one occurrence", Toast.LENGTH_SHORT).show()
+                        return
+                    }
+                    if (rule.monthlyDaysOfWeek.isEmpty()) {
+                        Toast.makeText(context, "Select at least one day", Toast.LENGTH_SHORT).show()
+                        return
+                    }
+                }
+                "Monthly"
+            }
+            else -> rule.frequency
+        }
+        normalizedRules.add(rule.copy(frequency = actualFreq))
+    }
+
+    if (normalizedRules.size > 1 && normalizedRules.any { it.frequency == "One-Time" }) {
+        Toast.makeText(context, "One-Time reminders cannot have multiple schedules", Toast.LENGTH_SHORT).show()
         return
     }
 
-    val primaryParts = notificationTimes.first().split(":")
-    val selectedHour = primaryParts.getOrNull(0)?.toIntOrNull() ?: 0
-    val selectedMinute = primaryParts.getOrNull(1)?.toIntOrNull() ?: 0
-    val extraTimes = if (notificationTimes.size > 1) notificationTimes.drop(1) else emptyList()
-
-    val triggerCal = Calendar.getInstance().apply {
-        set(Calendar.HOUR_OF_DAY, selectedHour)
-        set(Calendar.MINUTE, selectedMinute)
-        set(Calendar.SECOND, 0)
-        set(Calendar.MILLISECOND, 0)
-    }
-
-    val actualFrequency = when (frequency) {
-        "Daily", "Specific Days", "Weekly", "Daily / Weekly", "Days of the Week" -> {
-            if (customDays.size == 7 && intervalWeeks == 1) "Daily" else "Weekly"
-        }
-        else -> frequency
-    }
-
-    when (actualFrequency) {
-        "One-Time" -> {
-            triggerCal.timeInMillis = selectedDateMillis
-            triggerCal.set(Calendar.HOUR_OF_DAY, selectedHour)
-            triggerCal.set(Calendar.MINUTE, selectedMinute)
-            triggerCal.set(Calendar.SECOND, 0)
-            triggerCal.set(Calendar.MILLISECOND, 0)
-        }
-        "Daily", "Specific Days", "Weekly" -> {
-            if (customDays.isEmpty()) {
-                Toast.makeText(context, "Select at least one day", Toast.LENGTH_SHORT).show()
-                return
-            }
-            triggerCal.timeInMillis = AlarmScheduler.getNextWeeklyMillis(
-                hour = selectedHour,
-                minute = selectedMinute,
-                allowedDays = customDays,
-                intervalWeeks = intervalWeeks,
-                startMillis = startDateMillis,
-                fromMillis = System.currentTimeMillis() - 60000L
-            )
-        }
-        "Monthly" -> {
-            val tempReminder = Reminder(
-                id = 0, title = "", desc = "", timeInMillis = 0,
-                frequency = "Monthly",
-                monthlyType = monthlyType,
-                monthlyDay = monthlyDay,
-                monthlyWeekOrdinal = monthlyWeekOrdinal,
-                monthlyDayOfWeek = monthlyDayOfWeek,
-                intervalMonths = intervalMonths,
-                startMillis = startDateMillis
-            )
-            triggerCal.timeInMillis = AlarmScheduler.getNextMonthlyMillis(
-                hour = selectedHour,
-                minute = selectedMinute,
-                reminder = tempReminder,
-                fromMillis = System.currentTimeMillis() - 60000L
-            )
+    val seenKeys = mutableSetOf<String>()
+    for (rule in normalizedRules) {
+        if (!seenKeys.add(rule.canonicalKey())) {
+            Toast.makeText(context, "Duplicate schedules are not allowed", Toast.LENGTH_SHORT).show()
+            return
         }
     }
 
-    if (triggerCal.timeInMillis <= System.currentTimeMillis() && actualFrequency == "One-Time") {
+    val firstRule = normalizedRules.first()
+    val tempReminder = Reminder(
+        id = existing?.id ?: ReminderStorage.generateNextId(context),
+        title = title,
+        desc = desc,
+        timeInMillis = 0L,
+        frequency = firstRule.frequency,
+        customDays = firstRule.customDays,
+        extraTimes = if (firstRule.times.size > 1) firstRule.times.drop(1) else emptyList(),
+        intervalDays = firstRule.intervalDays,
+        intervalWeeks = firstRule.intervalWeeks,
+        monthlyType = firstRule.monthlyType,
+        monthlyDay = firstRule.monthlyDays.firstOrNull() ?: 1,
+        monthlyWeekOrdinal = firstRule.monthlyWeekOrdinals.firstOrNull() ?: 1,
+        monthlyDayOfWeek = firstRule.monthlyDaysOfWeek.firstOrNull() ?: Calendar.TUESDAY,
+        intervalMonths = firstRule.intervalMonths,
+        startMillis = firstRule.startMillis,
+        createdAt = existing?.createdAt?.takeIf { it > 0L } ?: System.currentTimeMillis(),
+        isActive = existing?.isActive ?: true,
+        schedules = normalizedRules
+    )
+
+    val upcoming = AlarmScheduler.collectUpcomingTriggers(
+        tempReminder,
+        System.currentTimeMillis() - 60_000L
+    )
+    if (upcoming.isEmpty()) {
         Toast.makeText(context, "Time must be in the future", Toast.LENGTH_SHORT).show()
         return
     }
 
-    val reminder = Reminder(
-        id = existing?.id ?: ReminderStorage.generateNextId(context),
-        title = title,
-        desc = desc,
-        timeInMillis = triggerCal.timeInMillis,
-        frequency = actualFrequency,
-        customDays = customDays.toList(),
-        extraTimes = extraTimes,
-        intervalDays = intervalDays,
-        intervalWeeks = intervalWeeks,
-        monthlyType = monthlyType,
-        monthlyDay = monthlyDay,
-        monthlyWeekOrdinal = monthlyWeekOrdinal,
-        monthlyDayOfWeek = monthlyDayOfWeek,
-        intervalMonths = intervalMonths,
-        startMillis = startDateMillis,
-        createdAt = existing?.createdAt?.takeIf { it > 0L } ?: System.currentTimeMillis(),
-        isActive = existing?.isActive ?: true
-    )
+    val reminder = tempReminder.copy(timeInMillis = upcoming.first())
 
     if (existing != null) {
         AlarmScheduler.cancel(context, existing.id)
