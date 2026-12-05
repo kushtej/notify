@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
@@ -66,6 +67,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -294,8 +297,11 @@ fun EditorScreen(onBack: () -> Unit) {
                                         val maxDay = utcCal.getActualMaximum(Calendar.DAY_OF_MONTH)
                                         val days = targetRule.monthlyDays.ifEmpty { listOf(1) }
                                         return days.any { d ->
-                                            val target = if (d >= Reminder.LAST_DAY_OF_MONTH) maxDay else d.coerceAtMost(maxDay)
-                                            utcCal.get(Calendar.DAY_OF_MONTH) == target
+                                            if (d >= Reminder.LAST_DAY_OF_MONTH) {
+                                                utcCal.get(Calendar.DAY_OF_MONTH) == maxDay
+                                            } else {
+                                                utcCal.get(Calendar.DAY_OF_MONTH) == d
+                                            }
                                         }
                                     } else {
                                         val days = targetRule.monthlyDaysOfWeek.ifEmpty { listOf(Calendar.TUESDAY) }
@@ -1127,6 +1133,67 @@ private fun MonthDateGridSelector(
         },
         label = { Text("Last Day of the Month") }
     )
+
+    val shortMonthWarning = buildShortMonthDateWarning(selectedDays)
+    if (shortMonthWarning != null) {
+        val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+        val bgColor = if (isDarkTheme) Color(0xFF332800) else Color(0xFFFFF8E1)
+        val borderColor = if (isDarkTheme) Color(0xFF665000) else Color(0xFFFFE082)
+        val contentColor = if (isDarkTheme) Color(0xFFFFE082) else Color(0xFF6D4C00)
+        val iconColor = if (isDarkTheme) Color(0xFFFFCA28) else Color(0xFFB26A00)
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(8.dp),
+            color = bgColor,
+            border = BorderStroke(1.dp, borderColor)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = iconColor,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = shortMonthWarning,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = contentColor,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+    }
+}
+
+internal fun buildShortMonthDateWarning(selectedDays: Set<Int>): String? {
+    val has29 = selectedDays.contains(29)
+    val has30 = selectedDays.contains(30)
+    val has31 = selectedDays.contains(31)
+    if (!has29 && !has30 && !has31) return null
+
+    return when {
+        has31 && !has30 && !has29 ->
+            "The 31st won't trigger in months without 31 days (Feb, Apr, Jun, Sep, Nov). Use \"Last Day of the Month\" if you want every month-end."
+        has30 && !has31 && !has29 ->
+            "The 30th won't trigger in February. Use \"Last Day of the Month\" if you want every month-end."
+        has29 && !has30 && !has31 ->
+            "The 29th won't trigger in February during non-leap years. Use \"Last Day of the Month\" if you want every month-end."
+        has29 && has30 && !has31 ->
+            "The 29th (non-leap years) and 30th won't trigger in February. Use \"Last Day of the Month\" to trigger every month-end."
+        else -> {
+            val febParts = buildList {
+                if (has29) add("29th in non-leap years")
+                if (has30) add("30th")
+                if (has31) add("31st")
+            }.joinToString(", ")
+            "Some selected dates won't trigger in shorter months (Feb skips $febParts; Apr, Jun, Sep, Nov skip 31st)."
+        }
+    }
 }
 
 // ════════════════════════════════════════════════════════════════════
@@ -1385,9 +1452,15 @@ private fun getFirstValidMonthlyDate(
         }
         val candidates = if (monthlyType == "day_of_month") {
             val maxDay = testCal.getActualMaximum(Calendar.DAY_OF_MONTH)
-            monthlyDays.map { d ->
-                val target = if (d >= Reminder.LAST_DAY_OF_MONTH) maxDay else d.coerceIn(1, maxDay)
-                (testCal.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, target) }.timeInMillis
+            monthlyDays.mapNotNull { d ->
+                val target = when {
+                    d >= Reminder.LAST_DAY_OF_MONTH -> maxDay
+                    d in 1..maxDay -> d
+                    else -> null
+                }
+                target?.let { day ->
+                    (testCal.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, day) }.timeInMillis
+                }
             }
         } else {
             weekOrdinals.flatMap { ord ->

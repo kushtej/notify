@@ -747,7 +747,7 @@ internal fun ruleTriggersOnDate(rule: com.example.notify.model.ScheduleRule, cal
                 val targetDays = rule.monthlyDays.ifEmpty { listOf(1) }
                 targetDays.any { d ->
                     if (d >= Reminder.LAST_DAY_OF_MONTH) dayOfMonth == lastDay
-                    else dayOfMonth == d.coerceAtMost(lastDay)
+                    else dayOfMonth == d
                 }
             } else {
                 val targetDays = rule.monthlyDaysOfWeek.ifEmpty { listOf(Calendar.TUESDAY) }

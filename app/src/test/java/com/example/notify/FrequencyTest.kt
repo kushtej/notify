@@ -1039,4 +1039,56 @@ class FrequencyTest {
         )
         assertEquals(dom1.canonicalKey(), dom2.canonicalKey())
     }
+
+    @Test
+    fun testMonthlyDates29To31SkipShorterMonthsAndWarn() {
+        // 31st skips Feb, Apr, Jun, Sep, Nov
+        val rule31 = ScheduleRule(
+            frequency = "Monthly",
+            times = listOf("09:00"),
+            monthlyType = "day_of_month",
+            monthlyDays = listOf(31)
+        )
+        val feb1_2027 = Calendar.getInstance().apply { set(2027, Calendar.FEBRUARY, 1, 0, 0, 0) }.timeInMillis
+        val next31AfterFeb1 = AlarmScheduler.getNextMonthlyMillisForRule(9, 0, rule31, feb1_2027)
+        val c31_1 = Calendar.getInstance().apply { timeInMillis = next31AfterFeb1 }
+        assertEquals(Calendar.MARCH, c31_1.get(Calendar.MONTH))
+        assertEquals(31, c31_1.get(Calendar.DAY_OF_MONTH))
+
+        val next31AfterMar31 = AlarmScheduler.getNextMonthlyMillisForRule(9, 0, rule31, next31AfterFeb1)
+        val c31_2 = Calendar.getInstance().apply { timeInMillis = next31AfterMar31 }
+        assertEquals(Calendar.MAY, c31_2.get(Calendar.MONTH)) // Skipped April!
+        assertEquals(31, c31_2.get(Calendar.DAY_OF_MONTH))
+
+        // 30th skips Feb, fires in Mar and Apr
+        val rule30 = rule31.copy(monthlyDays = listOf(30))
+        val next30AfterFeb1 = AlarmScheduler.getNextMonthlyMillisForRule(9, 0, rule30, feb1_2027)
+        val c30 = Calendar.getInstance().apply { timeInMillis = next30AfterFeb1 }
+        assertEquals(Calendar.MARCH, c30.get(Calendar.MONTH))
+        assertEquals(30, c30.get(Calendar.DAY_OF_MONTH))
+
+        // 29th skips non-leap Feb 2027, fires Feb 29 in leap year 2028
+        val rule29 = rule31.copy(monthlyDays = listOf(29))
+        val next29AfterFeb1_2027 = AlarmScheduler.getNextMonthlyMillisForRule(9, 0, rule29, feb1_2027)
+        val c29_2027 = Calendar.getInstance().apply { timeInMillis = next29AfterFeb1_2027 }
+        assertEquals(Calendar.MARCH, c29_2027.get(Calendar.MONTH))
+        assertEquals(29, c29_2027.get(Calendar.DAY_OF_MONTH))
+
+        val feb1_2028 = Calendar.getInstance().apply { set(2028, Calendar.FEBRUARY, 1, 0, 0, 0) }.timeInMillis
+        val next29AfterFeb1_2028 = AlarmScheduler.getNextMonthlyMillisForRule(9, 0, rule29, feb1_2028)
+        val c29_2028 = Calendar.getInstance().apply { timeInMillis = next29AfterFeb1_2028 }
+        assertEquals(Calendar.FEBRUARY, c29_2028.get(Calendar.MONTH))
+        assertEquals(29, c29_2028.get(Calendar.DAY_OF_MONTH))
+
+        // ruleTriggersOnDate on Apr 30 is false for 31st and true for LAST_DAY_OF_MONTH
+        val apr30 = Calendar.getInstance().apply { set(2027, Calendar.APRIL, 30, 9, 0, 0) }
+        assertFalse(com.example.notify.ui.screens.ruleTriggersOnDate(rule31, apr30))
+        assertTrue(com.example.notify.ui.screens.ruleTriggersOnDate(rule31.copy(monthlyDays = listOf(Reminder.LAST_DAY_OF_MONTH)), apr30))
+
+        // Warning helper assertions
+        assertEquals(null, com.example.notify.ui.screens.buildShortMonthDateWarning(setOf(1, 28, Reminder.LAST_DAY_OF_MONTH)))
+        assertTrue(com.example.notify.ui.screens.buildShortMonthDateWarning(setOf(31))!!.contains("Feb, Apr, Jun, Sep, Nov"))
+        assertTrue(com.example.notify.ui.screens.buildShortMonthDateWarning(setOf(30))!!.contains("February"))
+        assertTrue(com.example.notify.ui.screens.buildShortMonthDateWarning(setOf(29))!!.contains("non-leap"))
+    }
 }

@@ -393,22 +393,24 @@ object AlarmScheduler {
             set(Calendar.MILLISECOND, 0)
         }
 
-        for (m in startM..(startM + 48)) {
+        for (m in startM..(startM + 96)) {
             // Set DAY_OF_MONTH=1 first so day 29..31 never rolls over shorter months like February
             cal.set(Calendar.DAY_OF_MONTH, 1)
             cal.set(Calendar.YEAR, startYear)
             cal.set(Calendar.MONTH, startMonth + m * cycle)
 
             val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
-            val candidates = daysOfMonth.map { dayOfMonth ->
-                val targetDay = if (dayOfMonth >= Reminder.LAST_DAY_OF_MONTH) {
-                    maxDay
-                } else {
-                    dayOfMonth.coerceIn(1, maxDay)
+            val candidates = daysOfMonth.mapNotNull { dayOfMonth ->
+                val targetDay = when {
+                    dayOfMonth >= Reminder.LAST_DAY_OF_MONTH -> maxDay
+                    dayOfMonth in 1..maxDay -> dayOfMonth
+                    else -> null // Skip months that don't have day 29/30/31
                 }
-                (cal.clone() as Calendar).apply {
-                    set(Calendar.DAY_OF_MONTH, targetDay)
-                }.timeInMillis
+                targetDay?.let { d ->
+                    (cal.clone() as Calendar).apply {
+                        set(Calendar.DAY_OF_MONTH, d)
+                    }.timeInMillis
+                }
             }.distinct().sorted()
 
             val nextMatch = candidates.firstOrNull { it > fromMillis && it >= startMillis }
