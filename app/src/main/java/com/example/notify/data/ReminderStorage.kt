@@ -179,6 +179,7 @@ object ReminderStorage {
             customDays = daysList,
             isCompleted = obj.optBoolean("isCompleted", false),
             isSnoozed = obj.optBoolean("isSnoozed", false),
+            isActive = obj.optBoolean("isActive", true),
             intervalDays = obj.optInt("intervalDays", 1),
             intervalWeeks = obj.optInt("intervalWeeks", 1),
             monthlyType = obj.optString("monthlyType", "day_of_month"),
@@ -187,7 +188,8 @@ object ReminderStorage {
             monthlyDayOfWeek = obj.optInt("monthlyDayOfWeek", 2),
             intervalMonths = obj.optInt("intervalMonths", 1),
             extraTimes = extraTimesList,
-            startMillis = obj.optLong("startMillis", 0L)
+            startMillis = obj.optLong("startMillis", 0L),
+            createdAt = obj.optLong("createdAt", 0L)
         )
     }
 
@@ -199,6 +201,7 @@ object ReminderStorage {
         put("frequency", r.frequency)
         put("isCompleted", r.isCompleted)
         put("isSnoozed", r.isSnoozed)
+        put("isActive", r.isActive)
         put("intervalDays", r.intervalDays)
         put("intervalWeeks", r.intervalWeeks)
         put("monthlyType", r.monthlyType)
@@ -207,6 +210,7 @@ object ReminderStorage {
         put("monthlyDayOfWeek", r.monthlyDayOfWeek)
         put("intervalMonths", r.intervalMonths)
         put("startMillis", r.startMillis)
+        put("createdAt", r.createdAt)
 
         val daysArr = JSONArray()
         r.customDays.forEach { daysArr.put(it) }
@@ -331,7 +335,7 @@ object ReminderStorage {
 
         // Reschedule active alarms
         for (r in finalList) {
-            if (toSchedule.any { it.id == r.id } && !r.isCompleted) {
+            if (toSchedule.any { it.id == r.id } && !r.isCompleted && r.isActive) {
                 if (r.timeInMillis > now || r.frequency != "One-Time") {
                     AlarmScheduler.schedule(context, r)
                 }

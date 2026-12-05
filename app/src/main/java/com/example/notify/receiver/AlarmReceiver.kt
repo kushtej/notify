@@ -95,6 +95,11 @@ class AlarmReceiver : BroadcastReceiver() {
                 frequency = "One-Time"
             )
 
+        if (!reminder.isActive) {
+            AlarmScheduler.cancel(context, reminder.id)
+            return
+        }
+
         ensureNotificationChannel(manager)
         showNotification(context, manager, reminder)
         updateReminderState(context, reminder, timeIndex)

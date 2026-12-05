@@ -121,32 +121,41 @@ object FrequencyFormatter {
         }
     }
 
-    fun formatAllTimes(primaryTimeMillis: Long, extraTimes: List<String>): String {
+    fun formatAllTimes(
+        primaryTimeMillis: Long,
+        extraTimes: List<String>,
+        is24Hour: Boolean = false
+    ): String {
         val list = mutableListOf<String>()
         val cal = Calendar.getInstance().apply { timeInMillis = primaryTimeMillis }
-        list.add(formatHourMinute(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE)))
+        list.add(formatHourMinute(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), is24Hour))
         extraTimes.forEach { extra ->
             val parts = extra.split(":")
             if (parts.size == 2) {
                 val h = parts[0].toIntOrNull() ?: 0
                 val m = parts[1].toIntOrNull() ?: 0
-                list.add(formatHourMinute(h, m))
+                list.add(formatHourMinute(h, m, is24Hour))
             }
         }
         return list.joinToString(", ")
     }
 
-    fun formatTimesDescription(primaryHour: Int, primaryMinute: Int, extraTimes: List<String>): String {
+    fun formatTimesDescription(
+        primaryHour: Int,
+        primaryMinute: Int,
+        extraTimes: List<String>,
+        is24Hour: Boolean = false
+    ): String {
         val times = mutableListOf<String>()
         if (primaryHour in 0..23 && primaryMinute in 0..59) {
-            times.add(formatHourMinute(primaryHour, primaryMinute))
+            times.add(formatHourMinute(primaryHour, primaryMinute, is24Hour))
         }
         extraTimes.forEach { extra ->
             val parts = extra.split(":")
             if (parts.size == 2) {
                 val h = parts[0].toIntOrNull() ?: 0
                 val m = parts[1].toIntOrNull() ?: 0
-                times.add(formatHourMinute(h, m))
+                times.add(formatHourMinute(h, m, is24Hour))
             }
         }
         return when (times.size) {
@@ -163,9 +172,10 @@ object FrequencyFormatter {
         primaryHour: Int,
         primaryMinute: Int,
         extraTimes: List<String>,
-        startDateMillis: Long? = null
+        startDateMillis: Long? = null,
+        is24Hour: Boolean = false
     ): String {
-        val timesDesc = formatTimesDescription(primaryHour, primaryMinute, extraTimes)
+        val timesDesc = formatTimesDescription(primaryHour, primaryMinute, extraTimes, is24Hour)
 
         if (timesDesc.isEmpty()) {
             return "Please add at least one notification time."
@@ -226,9 +236,10 @@ object FrequencyFormatter {
         primaryHour: Int,
         primaryMinute: Int,
         extraTimes: List<String>,
-        startDateMillis: Long? = null
+        startDateMillis: Long? = null,
+        is24Hour: Boolean = false
     ): String {
-        val timesDesc = formatTimesDescription(primaryHour, primaryMinute, extraTimes)
+        val timesDesc = formatTimesDescription(primaryHour, primaryMinute, extraTimes, is24Hour)
 
         if (timesDesc.isEmpty()) {
             return "Please add at least one notification time."
@@ -311,9 +322,10 @@ object FrequencyFormatter {
         dateMillis: Long,
         primaryHour: Int,
         primaryMinute: Int,
-        extraTimes: List<String>
+        extraTimes: List<String>,
+        is24Hour: Boolean = false
     ): String {
-        val timesDesc = formatTimesDescription(primaryHour, primaryMinute, extraTimes)
+        val timesDesc = formatTimesDescription(primaryHour, primaryMinute, extraTimes, is24Hour)
         if (timesDesc.isEmpty()) {
             return "Please add at least one notification time."
         }
@@ -321,11 +333,8 @@ object FrequencyFormatter {
         return "Notification will trigger once on $dateStr $timesDesc."
     }
 
-    private fun formatHourMinute(hour: Int, minute: Int): String {
-        val amPm = if (hour < 12) "AM" else "PM"
-        val displayH = if (hour == 0) 12 else if (hour > 12) hour - 12 else hour
-        return String.format("%d:%02d %s", displayH, minute, amPm)
-    }
+    private fun formatHourMinute(hour: Int, minute: Int, is24Hour: Boolean = false): String =
+        DateTimeFormats.formatTime(hour, minute, is24Hour)
 
     fun formatOrdinal(n: Int): String {
         if (n in 11..13) return "${n}th"

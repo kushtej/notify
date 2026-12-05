@@ -71,6 +71,7 @@ import com.example.notify.data.ReminderStorage
 import com.example.notify.model.Reminder
 import com.example.notify.scheduler.AlarmScheduler
 import com.example.notify.ui.AppState
+import com.example.notify.ui.DateTimeFormats
 import com.example.notify.ui.FrequencyFormatter
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -82,6 +83,7 @@ import java.util.TimeZone
 @Composable
 fun EditorScreen(onBack: () -> Unit) {
     val context = LocalContext.current
+    val use24Hour = remember(context) { DateTimeFormats.is24Hour(context) }
     val existing = AppState.editingId?.let { id ->
         ReminderStorage.getAllReminders(context).find { it.id == id }
     }
@@ -285,7 +287,12 @@ fun EditorScreen(onBack: () -> Unit) {
                                     editingTimeIndex = index
                                     showTimePicker = true
                                 },
-                                label = { Text(formatTimeStr(timeStr), fontWeight = FontWeight.Medium) },
+                                label = {
+                                    Text(
+                                        formatTimeStr(timeStr, use24Hour),
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                },
                                 leadingIcon = {
                                     Icon(Icons.Default.Notifications, contentDescription = null, modifier = Modifier.size(16.dp))
                                 },
@@ -562,7 +569,7 @@ fun EditorScreen(onBack: () -> Unit) {
         val timePickerState = rememberTimePickerState(
             initialHour = initialH,
             initialMinute = initialM,
-            is24Hour = false
+            is24Hour = use24Hour
         )
 
         AlertDialog(
@@ -864,7 +871,8 @@ private fun DaysScheduleCard(
                     primaryHour = primaryHour,
                     primaryMinute = primaryMinute,
                     extraTimes = extraTimes,
-                    startDateMillis = startDateMillis
+                    startDateMillis = startDateMillis,
+                    is24Hour = DateTimeFormats.is24Hour(LocalContext.current)
                 )
             )
         }
@@ -1193,7 +1201,8 @@ private fun MonthlyScheduleCard(
                     primaryHour = primaryHour,
                     primaryMinute = primaryMinute,
                     extraTimes = extraTimes,
-                    startDateMillis = startDateMillis
+                    startDateMillis = startDateMillis,
+                    is24Hour = DateTimeFormats.is24Hour(LocalContext.current)
                 )
             )
         }
@@ -1241,7 +1250,8 @@ private fun DatePickerCard(
                     dateMillis = dateMillis,
                     primaryHour = primaryHour,
                     primaryMinute = primaryMinute,
-                    extraTimes = extraTimes
+                    extraTimes = extraTimes,
+                    is24Hour = DateTimeFormats.is24Hour(LocalContext.current)
                 )
             )
         }
@@ -1356,18 +1366,12 @@ private fun toUtcMidnight(localMillis: Long): Long {
     return utcCal.timeInMillis
 }
 
-private fun formatTime(hour: Int, minute: Int): String {
-    val amPm = if (hour < 12) "AM" else "PM"
-    val h = if (hour == 0) 12 else if (hour > 12) hour - 12 else hour
-    return String.format("%d:%02d %s", h, minute, amPm)
-}
-
-private fun formatTimeStr(timeStr: String): String {
+private fun formatTimeStr(timeStr: String, is24Hour: Boolean): String {
     val parts = timeStr.split(":")
     if (parts.size != 2) return timeStr
     val h = parts[0].toIntOrNull() ?: return timeStr
     val m = parts[1].toIntOrNull() ?: return timeStr
-    return formatTime(h, m)
+    return DateTimeFormats.formatTime(h, m, is24Hour)
 }
 
 private fun saveReminder(
@@ -1480,7 +1484,9 @@ private fun saveReminder(
         monthlyWeekOrdinal = monthlyWeekOrdinal,
         monthlyDayOfWeek = monthlyDayOfWeek,
         intervalMonths = intervalMonths,
-        startMillis = startDateMillis
+        startMillis = startDateMillis,
+        createdAt = existing?.createdAt?.takeIf { it > 0L } ?: System.currentTimeMillis(),
+        isActive = existing?.isActive ?: true
     )
 
     if (existing != null) {
@@ -1488,7 +1494,11 @@ private fun saveReminder(
     }
 
     ReminderStorage.saveReminder(context, reminder)
-    AlarmScheduler.schedule(context, reminder)
+    if (reminder.isActive) {
+        AlarmScheduler.schedule(context, reminder)
+    } else {
+        AlarmScheduler.cancel(context, reminder.id)
+    }
     AppState.forceRefresh += 1
     onBack()
 }

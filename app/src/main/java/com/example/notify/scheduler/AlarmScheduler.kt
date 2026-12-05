@@ -23,6 +23,8 @@ object AlarmScheduler {
      * Schedules all alarms for the given reminder (primary + extra times).
      */
     fun schedule(context: Context, reminder: Reminder) {
+        if (!reminder.isActive || reminder.isCompleted) return
+
         // Schedule primary alarm
         scheduleAlarm(context, reminder, 0, reminder.timeInMillis)
 
@@ -80,7 +82,7 @@ object AlarmScheduler {
         val now = System.currentTimeMillis()
 
         for (reminder in reminders) {
-            if (reminder.isCompleted) continue
+            if (reminder.isCompleted || !reminder.isActive) continue
 
             if (reminder.timeInMillis > now) {
                 schedule(context, reminder)

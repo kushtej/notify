@@ -27,6 +27,8 @@ data class Reminder(
     val customDays: List<Int> = emptyList(),
     val isCompleted: Boolean = false,
     val isSnoozed: Boolean = false,
+    /** When false, alarms are cancelled and the reminder will not fire. */
+    val isActive: Boolean = true,
 
     // Daily: repeat every N days (1 = every day, 2 = every other day, …)
     val intervalDays: Int = 1,
@@ -45,7 +47,10 @@ data class Reminder(
     val extraTimes: List<String> = emptyList(),
 
     // Start anchor timestamp for multi-week and multi-month recurrence cycles
-    val startMillis: Long = 0L
+    val startMillis: Long = 0L,
+
+    // When the reminder was first created (0 = unknown / legacy)
+    val createdAt: Long = 0L
 ) {
     companion object {
         /** Sentinel value for [monthlyDay] meaning "last day of the month". */

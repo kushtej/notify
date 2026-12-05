@@ -403,6 +403,77 @@ class FrequencyTest {
     }
 
     @Test
+    fun testNextTriggerBuckets() {
+        val nowCal = Calendar.getInstance().apply {
+            set(Calendar.YEAR, 2026)
+            set(Calendar.MONTH, Calendar.NOVEMBER)
+            set(Calendar.DAY_OF_MONTH, 29)
+            set(Calendar.HOUR_OF_DAY, 22)
+            set(Calendar.MINUTE, 41)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+
+        // Any time today (even already passed) → Today
+        val pastToday = Reminder(
+            id = 20, title = "Past Today", desc = "",
+            timeInMillis = (nowCal.clone() as Calendar).apply {
+                set(Calendar.HOUR_OF_DAY, 22)
+                set(Calendar.MINUTE, 0)
+            }.timeInMillis,
+            frequency = "One-Time"
+        )
+        assertTrue(com.example.notify.ui.screens.isNextTriggerToday(pastToday, nowCal))
+        org.junit.Assert.assertFalse(com.example.notify.ui.screens.isLater(pastToday, nowCal))
+
+        // Later today → Today
+        val laterToday = Reminder(
+            id = 21, title = "Later Today", desc = "",
+            timeInMillis = (nowCal.clone() as Calendar).apply {
+                set(Calendar.HOUR_OF_DAY, 23)
+                set(Calendar.MINUTE, 30)
+            }.timeInMillis,
+            frequency = "One-Time"
+        )
+        assertTrue(com.example.notify.ui.screens.isNextTriggerToday(laterToday, nowCal))
+        org.junit.Assert.assertFalse(com.example.notify.ui.screens.isLater(laterToday, nowCal))
+
+        // Tomorrow → Later
+        val tomorrow = Reminder(
+            id = 22, title = "Tomorrow", desc = "",
+            timeInMillis = (nowCal.clone() as Calendar).apply {
+                add(Calendar.DAY_OF_YEAR, 1)
+                set(Calendar.HOUR_OF_DAY, 10)
+            }.timeInMillis,
+            frequency = "Daily"
+        )
+        org.junit.Assert.assertFalse(
+            com.example.notify.ui.screens.isNextTriggerToday(tomorrow, nowCal)
+        )
+        assertTrue(com.example.notify.ui.screens.isLater(tomorrow, nowCal))
+
+        // Far future (2029) → Later, not Today
+        val farFuture = Reminder(
+            id = 23, title = "2029", desc = "",
+            timeInMillis = Calendar.getInstance().apply {
+                set(Calendar.YEAR, 2029)
+                set(Calendar.MONTH, Calendar.JUNE)
+                set(Calendar.DAY_OF_MONTH, 15)
+                set(Calendar.HOUR_OF_DAY, 10)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis,
+            frequency = "One-Time"
+        )
+        org.junit.Assert.assertFalse(
+            com.example.notify.ui.screens.isNextTriggerToday(farFuture, nowCal)
+        )
+        assertTrue(com.example.notify.ui.screens.isLater(farFuture, nowCal))
+        assertTrue(com.example.notify.ui.screens.isUpcomingOneTime(farFuture, nowCal))
+    }
+
+    @Test
     fun testWeeklyIntervalStartingWeekAfterNext() {
         val now = System.currentTimeMillis()
         val currentMonday = AlarmScheduler.getStartOfWeek(now)
